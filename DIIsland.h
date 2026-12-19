@@ -6,4 +6,11 @@
 - (void)handleBulletinTitle:(NSString *)title message:(NSString *)message sectionID:(NSString *)sectionID;
 - (void)handleAppDidEnterBackground:(NSString *)bundleID;
 - (void)refreshMedia;
+- (void)handleTorchPowerChanged:(BOOL)on;
+- (void)handleTorchLevelChanged:(unsigned long long)level;
+- (void)handleRingerHUDActivate:(int)mode;
+- (BOOL)volumeHUDEnabled;
+- (void)handleVolumeHUDWithMode:(int)mode volume:(float)volume;
+- (void)updateVolumeFromSystem:(float)volume;
+- (void)forceHideVolumeHUD;
 @end
