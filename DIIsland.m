@@ -1180,10 +1180,10 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)recomputeActiveCall {
     CXCall *connected = nil, *incoming = nil, *outgoing = nil;
     for (CXCall *c in self.callObserver.calls) {
-        if (c.isEnded) continue;
+        if (c.hasEnded) continue;
         if (c.hasConnected) connected = c;
-        else if (c.isIncoming) incoming = c;
-        else if (c.hasOutgoing) outgoing = c;
+        else if (!c.isOutgoing) incoming = c;
+        else outgoing = c;
     }
     CXCall *pick = connected ?: incoming ?: outgoing;
     if (!pick) {
@@ -1202,11 +1202,12 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         }
         return;
     }
+    BOOL isIncomingNow = (!pick.hasConnected && !pick.isOutgoing && !pick.hasEnded);
     self.activeCallUUID = pick.UUID;
-    self.activeCallIncoming = pick.isIncoming && !pick.hasConnected;
+    self.activeCallIncoming = isIncomingNow;
     self.activeCallConnected = pick.hasConnected;
-    self.activeCallOutgoing = pick.hasOutgoing && !pick.hasConnected;
-    NSString *key = [NSString stringWithFormat:@"%@-%d-%d-%d", pick.UUID.UUIDString, (int)pick.isIncoming, (int)pick.hasConnected, (int)pick.hasOutgoing];
+    self.activeCallOutgoing = pick.isOutgoing && !pick.hasConnected;
+    NSString *key = [NSString stringWithFormat:@"%@-%d-%d-%d", pick.UUID.UUIDString, (int)isIncomingNow, (int)pick.hasConnected, (int)pick.isOutgoing];
     if (![key isEqualToString:self.callStateKey ?: @""]) {
         self.callStateKey = key;
         if (pick.hasConnected) {
