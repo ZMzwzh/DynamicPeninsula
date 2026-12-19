@@ -93,7 +93,65 @@
 				<key>label</key>
 				<string>上岛内容</string>
 				<key>footerText</key>
-				<string>音乐：读取系统正在播放（汽水音乐、QQ 音乐、网易云音乐、Apple Music 等），紧凑态显示封面 + 多色跳动线条；从播放软件上滑退到桌面时，灵动半岛会弹入并展示封面与彩色律动。通知：微信/短信等通知横幅。通话：CallKit 来电/去电/通话中，可接听/拒绝/挂断。电量：充电与 ≤20% 低电量。计时：系统时钟 App 的计时器会自动上岛（显示倒计时，可在岛上结束）；轻点/长按空闲刘海展开的面板可启动 1/3/5/10/15 分钟快速计时。录屏：开始录屏时上岛显示 3-2-1 倒计时后计时，轻点灵动半岛即可停止录制。轻量优化：单 0.3 秒定时器、空闲零重绘、纯色图层无模糊、封面后台解码缩略图。</string>
+				<string>音乐：读取系统正在播放，紧凑态显示封面 + 单色系渐变跳动线条（颜色可在下方选）。从播放软件上滑退到桌面时灵动半岛弹入并展示封面与律动。通知：微信/短信等。通话：CallKit 接听/拒绝/挂断。电量：充电与 ≤20%。计时：系统时钟 App 计时器自动上岛 + 快速计时面板。录屏：3-2-1 倒计时后计时，轻点胶囊停止录制。手电筒：打开时自动展开，左右或上下拖动调节亮度。静音拨片：切换时上岛提示并震动。锁屏：刘海显示小锁，解锁时开锁后回到待机。横屏时刘海自动居中。轻量：单 0.3 秒定时器、空闲零重绘、纯色无模糊。</string>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSLinkListCell</string>
+				<key>label</key>
+				<string>律动条渐变色</string>
+				<key>key</key>
+				<string>eqColor</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<string>pink</string>
+				<key>validValues</key>
+				<array>
+					<string>pink</string>
+					<string>orange</string>
+					<string>green</string>
+					<string>blue</string>
+					<string>purple</string>
+					<string>red</string>
+					<string>mint</string>
+					<string>white</string>
+				</array>
+				<key>validTitles</key>
+				<array>
+					<string>粉红渐变（默认）</string>
+					<string>橙色渐变</string>
+					<string>绿色渐变</string>
+					<string>蓝色渐变</string>
+					<string>紫色渐变</string>
+					<string>红色渐变</string>
+					<string>薄荷渐变</string>
+					<string>白色渐变</string>
+				</array>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>手电筒上岛（拖动调亮度）</string>
+				<key>key</key>
+				<string>flashlight</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>静音拨片上岛并震动反馈</string>
+				<key>key</key>
+				<string>ringer</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
 			</dict>
 			<dict>
 				<key>cell</key>
