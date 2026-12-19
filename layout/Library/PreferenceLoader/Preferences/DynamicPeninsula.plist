@@ -93,7 +93,7 @@
 				<key>label</key>
 				<string>上岛内容</string>
 				<key>footerText</key>
-				<string>音乐：读取系统正在播放，紧凑态显示封面 + 单色系渐变跳动线条（颜色可在下方选）。从播放软件上滑退到桌面时灵动半岛弹入并展示封面与律动。通知：微信/短信等。通话：CallKit 接听/拒绝/挂断。电量：充电与 ≤20%。计时：系统时钟 App 计时器自动上岛 + 快速计时面板。录屏：3-2-1 倒计时后计时，轻点胶囊停止录制。手电筒：打开时自动展开，左右或上下拖动调节亮度。静音拨片：切换时上岛提示并震动。锁屏：刘海显示小锁，解锁时开锁后回到待机。横屏时刘海自动居中。轻量：单 0.3 秒定时器、空闲零重绘、纯色无模糊。</string>
+				<string>音乐：读取系统正在播放，暂停时也保留歌曲胶囊；展开可上一首/暂停/下一首并显示歌词（网易云公开接口获取，离线或失败时显示“正在播放”）。从播放软件上滑退到桌面时灵动半岛弹入并展示封面与单色系渐变律动。通知：微信/短信等。通话：CallKit。电量：充电/低电量。计时：系统时钟计时器 + 快速计时。录屏：真正的系统录屏开始时上岛 3-2-1 倒计时，轻点胶囊停止录制。手电筒：打开时自动展开，左右/上下拖动调亮度。静音拨片：不展开，胶囊略变大，左铃铛右状态，同时震动并隐藏系统静音图标。锁屏小锁在刘海左侧，解锁开锁动画约 2 秒。音量键：替换为 iOS 16 风格竖向音量条（左侧悬浮，弹簧动画）。横屏自动居中。</string>
 			</dict>
 			<dict>
 				<key>cell</key>
@@ -145,9 +145,33 @@
 				<key>cell</key>
 				<string>PSSwitchCell</string>
 				<key>label</key>
-				<string>静音拨片上岛并震动反馈</string>
+				<string>静音拨片提示（铃铛 + 震动，隐藏原图标）</string>
 				<key>key</key>
 				<string>ringer</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>音量条替换为 iOS 16 竖向样式</string>
+				<key>key</key>
+				<string>volumeHUD</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>音乐展开面板显示歌词（在线获取）</string>
+				<key>key</key>
+				<string>lyrics</string>
 				<key>defaults</key>
 				<string>com.qwenwork.dynamicpeninsula</string>
 				<key>default</key>
