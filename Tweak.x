@@ -15,10 +15,46 @@ static void dpForwardBulletin(id bulletin) {
     }
 }
 
+static BOOL dpProcessStateIsForeground(id state) {
+    if (!state) return NO;
+    @try {
+        NSString *desc = [state description];
+        if ([desc isKindOfClass:[NSString class]]) {
+            if ([desc rangeOfString:@"visibility: Foreground"].location != NSNotFound) return YES;
+            if ([desc rangeOfString:@"visibility: Background"].location != NSNotFound) return NO;
+        }
+        id ts = nil;
+        @try { ts = [state valueForKey:@"taskState"]; } @catch (NSException *e) { ts = nil; }
+        if ([ts respondsToSelector:@selector(intValue)]) {
+            return ([ts intValue] == 2);
+        }
+    } @catch (NSException *exception) {
+    }
+    return NO;
+}
+
 %hook SpringBoard
 - (void)applicationDidFinishLaunching:(id)application {
     %orig;
     [[DIIsland shared] start];
+}
+%end
+
+// 媒体类 App 上滑退出到桌面时，触发「飞入灵动岛」过渡动画
+%hook SBMainWorkspace
+- (void)process:(id)process stateDidChangeFromState:(id)fromState toState:(id)toState {
+    %orig;
+    @try {
+        BOOL wasFG = dpProcessStateIsForeground(fromState);
+        BOOL nowFG = dpProcessStateIsForeground(toState);
+        if (wasFG && !nowFG) {
+            NSString *bid = nil;
+            if ([process respondsToSelector:@selector(bundleIdentifier)]) bid = [process performSelector:@selector(bundleIdentifier)];
+            if (![bid isKindOfClass:[NSString class]]) bid = nil;
+            if (bid.length > 0) [[DIIsland shared] handleAppDidEnterBackground:bid];
+        }
+    } @catch (NSException *exception) {
+    }
 }
 %end
 
