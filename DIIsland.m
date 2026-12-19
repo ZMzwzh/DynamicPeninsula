@@ -1383,6 +1383,17 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 // ---------------------------------------------------------------- interactions
+- (void)timerPresetTapped:(DPControlButton *)sender {
+    id m = objc_getAssociatedObject(sender, "dpMinutes");
+    if ([m respondsToSelector:@selector(doubleValue)]) {
+        [self startTimerMinutes:[m doubleValue]];
+    }
+}
+
+- (void)openTimerPreset:(DPControlButton *)sender {
+    [self timerPresetTapped:sender];
+}
+
 // 轻点：有活动 → 直接展开（录屏时 → 停止录制）；空闲 → 稍微变大弹一下；已展开 → 收起
 - (void)onIslandTap:(UITapGestureRecognizer *)recognizer {
     if (!self.prefEnabled) return;
@@ -2088,7 +2099,6 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
 - (void)stopScreenRecording {
     id rec = [self replayRecorder];
     self.expandTime = [NSDate timeIntervalSinceReferenceDate];
-    BOOL called = NO;
     if (rec) {
         @try {
             SEL s1 = sel_registerName("stopSystemRecording:");
@@ -2097,10 +2107,8 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
             };
             if ([rec respondsToSelector:s1]) {
                 ((void (*)(id, SEL, id))objc_msgSend)(rec, s1, done);
-                called = YES;
             } else if ([rec respondsToSelector:s2]) {
                 ((void (*)(id, SEL, id))objc_msgSend)(rec, s2, done);
-                called = YES;
             }
         } @catch (NSException *exception) {
         }
