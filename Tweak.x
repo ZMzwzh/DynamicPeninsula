@@ -94,6 +94,18 @@ static BOOL dpProcessStateIsForeground(id state) {
 }
 %end
 
+// Siri 唤出/收起：触发跑马灯边缘光效
+%hook SBAssistantController
+- (void)_viewDidAppearWithType:(long long)type {
+    %orig;
+    [[DIIsland shared] handleSiriActiveChanged:YES];
+}
+- (void)_viewDidDisappearWithType:(long long)type {
+    %orig;
+    [[DIIsland shared] handleSiriActiveChanged:NO];
+}
+%end
+
 // 静音拨片：拦截系统静音 HUD，改为灵动刘海提示
 %hook SBRingerHUDController
 + (void)activate:(int)mode {
