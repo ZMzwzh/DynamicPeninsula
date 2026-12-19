@@ -1,8 +1,8 @@
 Package: com.qwenwork.dynamicpeninsula
 Name: 灵动半岛（Dynamic Peninsula）
-Version: 1.5.0
+Version: 1.6.0
 Architecture: iphoneos-arm
-Description: iPhone 6 / iOS 12 灵动岛风格刘海：纯黑 13 小刘海待机；录屏真实上岛（3-2-1 倒计时，点击停止）；音乐暂停保留、上一首/下一首/暂停、歌词；手电筒展开拖动调亮度；静音拨片小幅扩大显示铃铛+状态并震动、隐藏原 HUD；锁屏左侧小锁与 2 秒开锁动画；音量 HUD 替换为 iOS 16 风格竖向条；横屏居中、旋转稳定；多任务圆点与通知/来电/计时器等。设置入口：设置 → 灵动半岛。
+Description: iPhone 6 / iOS 12 灵动岛风格刘海：纯黑 13 小刘海待机；Siri 跑马灯边缘光效；iOS 18 风格按键按压回弹；独立桌面 App「灵动半岛」调节全部设置；手动旋转舞台修复横屏黑块并居中；录屏上岛 3-2-1 并点击停止；音乐暂停保留/切歌/歌词；手电筒拖动调亮度；静音拨片铃铛提示+震动隐藏原 HUD；锁屏左侧小锁 2 秒开锁；音量替换为 iOS 16 竖向音量条；多任务圆点、通知、来电通话、充电低电量、系统计时器等。设置入口：桌面「灵动半岛」App 与 设置 → 灵动半岛。
 Maintainer: qwenwork
 Author: qwenwork
 Section: Tweaks
