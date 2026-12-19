@@ -2471,7 +2471,7 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
             dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
         }
         if (dev) {
-            on = (dev.torchMode == AVCaptureDeviceTorchModeOn);
+            on = (dev.torchMode == AVCaptureTorchModeOn);
             if (on) {
                 lv = dev.torchLevel;
                 if (lv < 0.02) lv = 0.02;
