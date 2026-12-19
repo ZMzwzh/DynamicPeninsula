@@ -403,11 +403,18 @@ typedef NS_ENUM(NSInteger, DPButtonKind) {
     [self addTarget:self action:@selector(dpPressDown) forControlEvents:UIControlEventTouchDown];
     [self addTarget:self action:@selector(dpPressUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
 }
+// iOS 18 style squishy press: quick scale-down, spring bounce back
 - (void)dpPressDown {
-    self.alpha = 0.55;
+    [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = CGAffineTransformMakeScale(0.84, 0.84);
+        self.alpha = 0.9;
+    } completion:nil];
 }
 - (void)dpPressUp {
-    self.alpha = 1.0;
+    [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.50 initialSpringVelocity:1.0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = CGAffineTransformIdentity;
+        self.alpha = 1.0;
+    } completion:nil];
 }
 @end
 
@@ -424,10 +431,11 @@ typedef NS_ENUM(NSInteger, DPButtonKind) {
 
 @implementation DPRootViewController
 - (BOOL)shouldAutorotate {
-    return YES;
+    return NO;
 }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations {
-    return UIInterfaceOrientationMaskAll;
+    UIInterfaceOrientation o = [[UIApplication sharedApplication] statusBarOrientation];
+    return (UIInterfaceOrientationMask)(1 << o);
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -600,10 +608,17 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // fly-in
 @property (nonatomic, assign) NSTimeInterval flyInUntil;
 
-// root / layout (rotation-safe full-screen transparent window)
+// root / layout (manual rotation: fixed portrait window + rotated stage view -> no black blocks)
 @property (nonatomic, strong) DPRootViewController *rootVC;
 @property (nonatomic, strong) UIView *rootView;
+@property (nonatomic, strong) UIView *stage;
 @property (nonatomic, assign) CGSize layoutSize;
+
+// Siri marquee glow
+@property (nonatomic, assign) BOOL prefSiri;
+@property (nonatomic, assign) BOOL siriActive;
+@property (nonatomic, strong) UIView *siriGlow;
+@property (nonatomic, strong) CAGradientLayer *siriGradient;
 
 // flashlight (torch)
 @property (nonatomic, assign) BOOL torchOn;
@@ -637,6 +652,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) NSTimeInterval recSuppressUntil;
 
 - (void)setupAll;
+- (void)orientationChanged;
+- (void)updateStageOrientation;
+- (void)setupSiriGlow;
+- (void)layoutSiriGlow;
+- (void)startSiriGlowAnimations;
+- (void)handleSiriActiveChanged:(BOOL)active;
+- (void)pollSiriState;
+- (void)pulseIslandSmall;
 - (void)setupLockObserver;
 - (void)handleLockStateChanged:(BOOL)locked;
 - (CGFloat)layoutWidth;
@@ -791,8 +814,16 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self setupCalls];
     [self setupSystemTimer];
     [self setupLockObserver];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(orientationChanged) name:UIApplicationDidChangeStatusBarOrientationNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(orientationChanged) name:UIDeviceOrientationDidChangeNotification object:nil];
+    static int prefsToken = 0;
+    notify_register_dispatch("com.qwenwork.dynamicpeninsula.prefschanged", &prefsToken, dispatch_get_main_queue(), ^(int t) {
+        [[DIIsland shared] loadPrefs];
+        [[DIIsland shared] renderAnimated:YES];
+    });
     self.ticker = [NSTimer timerWithTimeInterval:0.3 target:self selector:@selector(onTick) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.ticker forMode:NSRunLoopCommonModes];
+    [self updateStageOrientation];
     self.needsRender = YES;
     [self renderAnimated:NO];
 }
@@ -811,6 +842,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL ri = dpBool(@"ringer", YES);
     BOOL vh = dpBool(@"volumeHUD", YES);
     BOOL ly = dpBool(@"lyrics", YES);
+    BOOL si = dpBool(@"siri", YES);
     NSString *eq = dpString(@"eqColor", @"pink");
     NSString *st = dpString(@"idleStyle", @"notch13");
     NSInteger style = DPIdleStyleNotch13;
@@ -828,7 +860,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
                    (mu != self.prefMusic) || (no != self.prefNotif) || (ca != self.prefCall) ||
                    (ba != self.prefBattery) || (ti != self.prefTimer) || (rc != self.prefRecording) ||
                    (fi != self.prefFlyIn) || (fl != self.prefFlashlight) || (ri != self.prefRinger) ||
-                   (vh != self.prefVolumeHUD) || (ly != self.prefLyrics) ||
+                   (vh != self.prefVolumeHUD) || (ly != self.prefLyrics) || (si != self.prefSiri) ||
                    ![eq isEqualToString:self.prefEqColor ?: @""] ||
                    (cw != self.prefCompactWidth) || (ac != self.prefAutoCollapse);
     self.prefEnabled = en;
@@ -844,6 +876,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefRinger = ri;
     self.prefVolumeHUD = vh;
     self.prefLyrics = ly;
+    self.prefSiri = si;
     self.prefEqColor = eq;
     self.prefCompactWidth = cw;
     self.prefAutoCollapse = ac;
@@ -865,17 +898,21 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.window.owner = self;
     self.window.hidden = YES;
 
-    self.layoutSize = self.rootView.bounds.size;
-    CGSize sz = self.layoutSize;
-    if (sz.width < 100.0) sz = [UIScreen mainScreen].bounds.size;
+    CGSize sz = [UIScreen mainScreen].bounds.size;
+    self.layoutSize = sz;
+    self.stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, sz.width, sz.height)];
+    self.stage.backgroundColor = [UIColor clearColor];
+    [self.rootView addSubview:self.stage];
+
     self.island = [[UIView alloc] initWithFrame:CGRectMake((sz.width - 162.0) / 2.0, 0.0, 162.0, 32.0)];
     self.island.backgroundColor = [UIColor blackColor];
     self.island.layer.cornerRadius = 16.0;
     self.island.clipsToBounds = YES;
     self.island.userInteractionEnabled = YES;
-    [self.rootView addSubview:self.island];
+    [self.stage addSubview:self.island];
     [self setupDots];
     [self setupVolumeHUD];
+    [self setupSiriGlow];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandTap:)];
     tap.delegate = self;
@@ -918,9 +955,43 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (void)rootViewDidLayout {
-    if (!self.rootView) return;
-    CGSize sz = self.rootView.bounds.size;
-    if (sz.width < 50.0 || sz.height < 50.0) return;
+    if (!self.window) return;
+    [self orientationChanged];
+}
+
+- (void)orientationChanged {
+    if ([NSThread isMainThread]) {
+        [self updateStageOrientation];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateStageOrientation];
+        });
+    }
+}
+
+- (void)updateStageOrientation {
+    if (!self.stage) return;
+    UIInterfaceOrientation o = [[UIApplication sharedApplication] statusBarOrientation];
+    CGSize screen = [UIScreen mainScreen].bounds.size;
+    CGFloat angle = 0.0;
+    CGSize sz = screen;
+    if (o == UIInterfaceOrientationLandscapeLeft) {
+        angle = M_PI_2;
+        sz = CGSizeMake(screen.height, screen.width);
+    } else if (o == UIInterfaceOrientationLandscapeRight) {
+        angle = -M_PI_2;
+        sz = CGSizeMake(screen.height, screen.width);
+    } else if (o == UIInterfaceOrientationPortraitUpsideDown) {
+        angle = M_PI;
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    self.stage.transform = CGAffineTransformIdentity;
+    self.stage.bounds = CGRectMake(0.0, 0.0, sz.width, sz.height);
+    self.stage.center = CGPointMake(screen.width / 2.0, screen.height / 2.0);
+    self.stage.transform = CGAffineTransformMakeRotation(angle);
+    [CATransaction commit];
+    [self layoutSiriGlow];
     if (fabs(sz.width - self.layoutSize.width) > 1.0 || fabs(sz.height - self.layoutSize.height) > 1.0) {
         self.layoutSize = sz;
         self.renderKey = nil;
@@ -930,7 +1001,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (CGFloat)layoutWidth {
-    if (self.rootView && self.rootView.bounds.size.width > 50.0) return self.rootView.bounds.size.width;
+    if (self.stage && self.stage.bounds.size.width > 50.0) return self.stage.bounds.size.width;
     return [UIScreen mainScreen].bounds.size.width;
 }
 
@@ -955,10 +1026,11 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (BOOL)isInteractiveAtPoint:(CGPoint)point {
-    if (!self.window || self.window.hidden) return NO;
-    if (!self.island.hidden && CGRectContainsPoint(self.island.frame, point)) return YES;
-    if (self.dotRight && !self.dotRight.hidden && CGRectContainsPoint(self.dotRight.frame, point)) return YES;
-    if (self.dotLeft && !self.dotLeft.hidden && CGRectContainsPoint(self.dotLeft.frame, point)) return YES;
+    if (!self.window || self.window.hidden || !self.stage) return NO;
+    CGPoint p = [self.rootView convertPoint:point toView:self.stage];
+    if (!self.island.hidden && CGRectContainsPoint(self.island.frame, p)) return YES;
+    if (self.dotRight && !self.dotRight.hidden && CGRectContainsPoint(self.dotRight.frame, p)) return YES;
+    if (self.dotLeft && !self.dotLeft.hidden && CGRectContainsPoint(self.dotLeft.frame, p)) return YES;
     return NO;
 }
 
@@ -2961,7 +3033,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
     [track addSubview:fill];
     self.volumeFill = fill;
 
-    [self.rootView addSubview:hud];
+    [self.stage addSubview:hud];
     self.volumeHUD = hud;
 }
 
@@ -3010,7 +3082,11 @@ static NSArray *dpParseLRC(NSString *lrc) {
 - (void)handleVolumeHUDWithMode:(int)mode volume:(float)volume {
     void (^work)(void) = ^{
         if (!self.prefEnabled) return;
+        BOOL wasShown = self.volumeShown;
         [self updateVolumeHUDFromEvent:(CGFloat)volume];
+        if (!wasShown && !self.expanded && self.island && !self.island.hidden) {
+            [self pulseIslandSmall];
+        }
     };
     if ([NSThread isMainThread]) work();
     else dispatch_async(dispatch_get_main_queue(), work);
@@ -3067,6 +3143,135 @@ static NSArray *dpParseLRC(NSString *lrc) {
     };
     if ([NSThread isMainThread]) work();
     else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+// ---------------------------------------------------------------- Siri marquee edge glow (iOS 18 style)
+- (void)setupSiriGlow {
+    if (self.siriGlow || !self.stage) return;
+    UIView *g = [[UIView alloc] initWithFrame:self.stage.bounds];
+    g.backgroundColor = [UIColor clearColor];
+    g.userInteractionEnabled = NO;
+    g.hidden = YES;
+    g.alpha = 0.0;
+
+    CAShapeLayer *mask = [CAShapeLayer layer];
+    mask.fillRule = kCAFillRuleEvenOdd;
+    g.layer.mask = mask;
+
+    CAGradientLayer *gl = [CAGradientLayer layer];
+    gl.type = @"conic";
+    gl.startPoint = CGPointMake(0.5, 0.5);
+    gl.endPoint = CGPointMake(0.5, 0.0);
+    gl.colors = @[(id)[UIColor colorWithRed:0.35 green:0.85 blue:1.00 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:0.35 green:0.45 blue:1.00 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:0.72 green:0.35 blue:1.00 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:1.00 green:0.35 blue:0.75 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:1.00 green:0.60 blue:0.40 alpha:1.0].CGColor,
+                  (id)[UIColor colorWithRed:0.35 green:0.85 blue:1.00 alpha:1.0].CGColor];
+    gl.locations = @[@0.0, @0.2, @0.4, @0.6, @0.8, @1.0];
+    [g.layer addSublayer:gl];
+    self.siriGradient = gl;
+    self.siriGlow = g;
+    [self.stage insertSubview:g atIndex:0];
+    [self layoutSiriGlow];
+}
+
+- (void)layoutSiriGlow {
+    UIView *g = self.siriGlow;
+    if (!g || !self.stage) return;
+    CGRect b = self.stage.bounds;
+    if (b.size.width < 50.0 || b.size.height < 50.0) return;
+    g.frame = b;
+    self.siriGradient.frame = b;
+    CAShapeLayer *mask = (CAShapeLayer *)g.layer.mask;
+    if ([mask isKindOfClass:[CAShapeLayer class]]) {
+        mask.frame = b;
+        UIBezierPath *outer = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:30.0];
+        UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 11.0, 11.0) cornerRadius:22.0];
+        [outer appendPath:inner];
+        mask.path = outer.CGPath;
+    }
+}
+
+- (void)startSiriGlowAnimations {
+    CAGradientLayer *gl = self.siriGradient;
+    if (!gl) return;
+    [gl removeAnimationForKey:@"dpSiriSpin"];
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @0.0;
+    spin.toValue = @(M_PI * 2.0);
+    spin.duration = 2.6;
+    spin.repeatCount = HUGE_VALF;
+    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    [gl addAnimation:spin forKey:@"dpSiriSpin"];
+
+    [self.siriGlow.layer removeAnimationForKey:@"dpSiriPulse"];
+    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    pulse.fromValue = @0.72;
+    pulse.toValue = @1.0;
+    pulse.duration = 0.9;
+    pulse.autoreverses = YES;
+    pulse.repeatCount = HUGE_VALF;
+    pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [self.siriGlow.layer addAnimation:pulse forKey:@"dpSiriPulse"];
+}
+
+- (void)handleSiriActiveChanged:(BOOL)active {
+    void (^work)(void) = ^{
+        if (!self.prefSiri) active = NO;
+        if (active == self.siriActive) return;
+        self.siriActive = active;
+        UIView *g = self.siriGlow;
+        if (!g) return;
+        if (active) {
+            g.hidden = NO;
+            [self startSiriGlowAnimations];
+            [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+                g.alpha = 1.0;
+            } completion:nil];
+        } else {
+            [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+                g.alpha = 0.0;
+            } completion:^(BOOL finished) {
+                if (!self.siriActive) {
+                    g.hidden = YES;
+                    [self.siriGradient removeAllAnimations];
+                    [self.siriGlow.layer removeAllAnimations];
+                }
+            }];
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)pollSiriState {
+    if (!self.prefSiri) {
+        if (self.siriActive) [self handleSiriActiveChanged:NO];
+        return;
+    }
+    BOOL active = NO;
+    @try {
+        Class c = NSClassFromString(@"SBAssistantController");
+        SEL s = sel_registerName("isAssistantVisible");
+        if (c && [c respondsToSelector:s]) active = ((BOOL (*)(id, SEL))objc_msgSend)((id)c, s);
+    } @catch (NSException *exception) {
+        active = NO;
+    }
+    if (active != self.siriActive) [self handleSiriActiveChanged:active];
+}
+
+- (void)pulseIslandSmall {
+    if (!self.island || self.island.hidden) return;
+    CGRect base = self.island.frame;
+    CGRect big = CGRectMake(base.origin.x - 3.0, base.origin.y, base.size.width + 6.0, base.size.height + 2.0);
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.island.frame = big;
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self.island.frame = base;
+        } completion:nil];
+    }];
 }
 
 // ---------------------------------------------------------------- battery
@@ -3168,6 +3373,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
     if ((self.tickCount % 2) == 0) {
         [self pollScreenRecording];
         [self pollTorchAndRinger];
+        [self pollSiriState];
     }
     if ((self.tickCount % 10) == 0) {
         [self loadPrefs];
