@@ -12,3 +12,11 @@ DynamicPeninsula_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore CallKit
 DynamicPeninsula_LDFLAGS = -undefined dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+APPLICATION_NAME = DynamicPeninsulaPrefs
+DynamicPeninsulaPrefs_FILES = PrefsApp/main.m
+DynamicPeninsulaPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
+DynamicPeninsulaPrefs_INSTALL_PATH = /Applications
+DynamicPeninsulaPrefs_RESOURCE_DIRS = PrefsApp/Resources
+
+include $(THEOS_MAKE_PATH)/application.mk
