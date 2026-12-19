@@ -181,6 +181,18 @@
 				<key>cell</key>
 				<string>PSSwitchCell</string>
 				<key>label</key>
+				<string>Siri 跑马灯边缘光效</string>
+				<key>key</key>
+				<string>siri</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
 				<string>音乐播放上岛</string>
 				<key>key</key>
 				<string>music</string>
