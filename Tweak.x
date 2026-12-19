@@ -115,7 +115,8 @@ static BOOL dpProcessStateIsForeground(id state) {
     if ([[DIIsland shared] volumeHUDEnabled]) {
         float v = 0.0f;
         SEL volSel = sel_registerName("volume");
-        if ([self respondsToSelector:volSel]) v = ((float (*)(id, SEL))objc_msgSend)(self, volSel);
+        id obj = (id)self;
+        if ([obj respondsToSelector:volSel]) v = ((float (*)(id, SEL))objc_msgSend)(obj, volSel);
         [[DIIsland shared] updateVolumeFromSystem:v];
     }
 }
