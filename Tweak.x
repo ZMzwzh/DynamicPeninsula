@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import "DIIsland.h"
 
 static void dpForwardBulletin(id bulletin) {
@@ -66,6 +67,61 @@ static BOOL dpProcessStateIsForeground(id state) {
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed playLightsAndSirens:(BOOL)playLightsAndSirens withReply:(id)reply {
     %orig;
     dpForwardBulletin(bulletin);
+}
+%end
+
+// 手电筒：接管系统手电筒开关/亮度变化（锁屏按钮与控制中心都走这里）
+%hook SBUIFlashlightController
+- (void)turnFlashlightOn {
+    %orig;
+    [[DIIsland shared] handleTorchPowerChanged:YES];
+}
+- (void)turnFlashlightOff {
+    %orig;
+    [[DIIsland shared] handleTorchPowerChanged:NO];
+}
+- (void)_turnPowerOn {
+    %orig;
+    [[DIIsland shared] handleTorchPowerChanged:YES];
+}
+- (void)_turnPowerOff {
+    %orig;
+    [[DIIsland shared] handleTorchPowerChanged:NO];
+}
+- (void)setLevel:(unsigned long long)level {
+    %orig;
+    [[DIIsland shared] handleTorchLevelChanged:level];
+}
+%end
+
+// 静音拨片：拦截系统静音 HUD，改为灵动刘海提示
+%hook SBRingerHUDController
++ (void)activate:(int)mode {
+    [[DIIsland shared] handleRingerHUDActivate:mode];
+}
+%end
+
+// 音量：拦截系统音量 HUD，改为 iOS 16 风格竖向音量条
+%hook VolumeControl
+- (void)_presentVolumeHUDWithMode:(int)mode volume:(float)volume {
+    if ([[DIIsland shared] volumeHUDEnabled]) {
+        [[DIIsland shared] handleVolumeHUDWithMode:mode volume:volume];
+    } else {
+        %orig;
+    }
+}
+- (void)_effectiveVolumeChanged:(id)changed {
+    %orig;
+    if ([[DIIsland shared] volumeHUDEnabled]) {
+        float v = 0.0f;
+        SEL volSel = sel_registerName("volume");
+        if ([self respondsToSelector:volSel]) v = ((float (*)(id, SEL))objc_msgSend)(self, volSel);
+        [[DIIsland shared] updateVolumeFromSystem:v];
+    }
+}
+- (void)hideVolumeHUDIfVisible {
+    %orig;
+    [[DIIsland shared] forceHideVolumeHUD];
 }
 %end
 
