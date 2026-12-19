@@ -43,7 +43,11 @@ typedef NS_ENUM(NSInteger, DPGlyph) {
     DPGlyphNext,
     DPGlyphBolt,
     DPGlyphLockClosed,
-    DPGlyphLockOpen
+    DPGlyphLockOpen,
+    DPGlyphPrev,
+    DPGlyphBell,
+    DPGlyphBellSlash,
+    DPGlyphSpeaker
 };
 
 // ---------------------------------------------------------------- prefs helpers
@@ -152,22 +156,77 @@ static UILabel *dpLabel(UIFont *font, UIColor *color) {
         }
         case DPGlyphLockClosed:
         case DPGlyphLockOpen: {
-            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.20, h * 0.46, w * 0.60, h * 0.44) cornerRadius:MAX(1.5, w * 0.10)] fill];
+            CGRect r = CGRectInset(b, 1.0, 1.0);
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(r.origin.x + r.size.width * 0.14, r.origin.y + r.size.height * 0.46, r.size.width * 0.72, r.size.height * 0.50) cornerRadius:r.size.width * 0.14] fill];
             UIBezierPath *sh = [UIBezierPath bezierPath];
             if (self.glyph == DPGlyphLockClosed) {
-                [sh moveToPoint:CGPointMake(w * 0.34, h * 0.48)];
-                [sh addLineToPoint:CGPointMake(w * 0.34, h * 0.32)];
-                [sh addArcWithCenter:CGPointMake(w * 0.50, h * 0.32) radius:w * 0.16 startAngle:M_PI endAngle:0 clockwise:YES];
-                [sh addLineToPoint:CGPointMake(w * 0.66, h * 0.48)];
+                [sh moveToPoint:CGPointMake(r.origin.x + r.size.width * 0.30, r.origin.y + r.size.height * 0.48)];
+                [sh addLineToPoint:CGPointMake(r.origin.x + r.size.width * 0.30, r.origin.y + r.size.height * 0.30)];
+                [sh addArcWithCenter:CGPointMake(r.origin.x + r.size.width * 0.50, r.origin.y + r.size.height * 0.30) radius:r.size.width * 0.20 startAngle:M_PI endAngle:0 clockwise:YES];
+                [sh addLineToPoint:CGPointMake(r.origin.x + r.size.width * 0.70, r.origin.y + r.size.height * 0.48)];
             } else {
-                [sh moveToPoint:CGPointMake(w * 0.34, h * 0.48)];
-                [sh addLineToPoint:CGPointMake(w * 0.34, h * 0.24)];
-                [sh addQuadCurveToPoint:CGPointMake(w * 0.70, h * 0.30) controlPoint:CGPointMake(w * 0.54, h * 0.08)];
+                [sh moveToPoint:CGPointMake(r.origin.x + r.size.width * 0.30, r.origin.y + r.size.height * 0.48)];
+                [sh addLineToPoint:CGPointMake(r.origin.x + r.size.width * 0.30, r.origin.y + r.size.height * 0.22)];
+                [sh addQuadCurveToPoint:CGPointMake(r.origin.x + r.size.width * 0.72, r.origin.y + r.size.height * 0.26) controlPoint:CGPointMake(r.origin.x + r.size.width * 0.54, r.origin.y + r.size.height * 0.02)];
             }
-            sh.lineWidth = MAX(1.4, w * 0.11);
+            sh.lineWidth = MAX(1.5, r.size.width * 0.11);
             sh.lineCapStyle = kCGLineCapRound;
             sh.lineJoinStyle = kCGLineJoinRound;
             [sh stroke];
+            break;
+        }
+        case DPGlyphPrev: {
+            p = [UIBezierPath bezierPath];
+            [p moveToPoint:CGPointMake(w * 0.80, h * 0.18)];
+            [p addLineToPoint:CGPointMake(w * 0.80, h * 0.82)];
+            [p addLineToPoint:CGPointMake(w * 0.40, h * 0.50)];
+            [p closePath];
+            [p fill];
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.22, h * 0.18, w * 0.14, h * 0.64) cornerRadius:2.0] fill];
+            break;
+        }
+        case DPGlyphBell:
+        case DPGlyphBellSlash: {
+            UIBezierPath *bell = [UIBezierPath bezierPath];
+            [bell moveToPoint:CGPointMake(w * 0.18, h * 0.70)];
+            [bell addCurveToPoint:CGPointMake(w * 0.50, h * 0.12) controlPoint1:CGPointMake(w * 0.20, h * 0.34) controlPoint2:CGPointMake(w * 0.34, h * 0.12)];
+            [bell addCurveToPoint:CGPointMake(w * 0.82, h * 0.70) controlPoint1:CGPointMake(w * 0.66, h * 0.12) controlPoint2:CGPointMake(w * 0.80, h * 0.34)];
+            [bell addCurveToPoint:CGPointMake(w * 0.88, h * 0.78) controlPoint1:CGPointMake(w * 0.84, h * 0.74) controlPoint2:CGPointMake(w * 0.86, h * 0.78)];
+            [bell addLineToPoint:CGPointMake(w * 0.12, h * 0.78)];
+            [bell addCurveToPoint:CGPointMake(w * 0.18, h * 0.70) controlPoint1:CGPointMake(w * 0.14, h * 0.78) controlPoint2:CGPointMake(w * 0.16, h * 0.74)];
+            [bell closePath];
+            [bell fill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(w * 0.41, h * 0.82, w * 0.18, h * 0.14)] fill];
+            if (self.glyph == DPGlyphBellSlash) {
+                [[UIColor blackColor] setStroke];
+                UIBezierPath *sl = [UIBezierPath bezierPath];
+                [sl moveToPoint:CGPointMake(w * 0.14, h * 0.12)];
+                [sl addLineToPoint:CGPointMake(w * 0.86, h * 0.88)];
+                sl.lineWidth = MAX(1.6, w * 0.12);
+                sl.lineCapStyle = kCGLineCapRound;
+                [sl stroke];
+            }
+            break;
+        }
+        case DPGlyphSpeaker: {
+            UIBezierPath *sp = [UIBezierPath bezierPath];
+            [sp moveToPoint:CGPointMake(w * 0.12, h * 0.38)];
+            [sp addLineToPoint:CGPointMake(w * 0.30, h * 0.38)];
+            [sp addLineToPoint:CGPointMake(w * 0.54, h * 0.18)];
+            [sp addLineToPoint:CGPointMake(w * 0.54, h * 0.82)];
+            [sp addLineToPoint:CGPointMake(w * 0.30, h * 0.62)];
+            [sp addLineToPoint:CGPointMake(w * 0.12, h * 0.62)];
+            [sp closePath];
+            [sp fill];
+            UIBezierPath *a1 = [UIBezierPath bezierPathWithArcCenter:CGPointMake(w * 0.56, h * 0.50) radius:w * 0.18 startAngle:-M_PI_4 endAngle:M_PI_4 clockwise:YES];
+            a1.lineWidth = MAX(1.3, w * 0.09);
+            a1.lineCapStyle = kCGLineCapRound;
+            [c setStroke];
+            [a1 stroke];
+            UIBezierPath *a2 = [UIBezierPath bezierPathWithArcCenter:CGPointMake(w * 0.56, h * 0.50) radius:w * 0.34 startAngle:-M_PI_4 endAngle:M_PI_4 clockwise:YES];
+            a2.lineWidth = MAX(1.3, w * 0.09);
+            a2.lineCapStyle = kCGLineCapRound;
+            [a2 stroke];
             break;
         }
     }
@@ -405,6 +464,8 @@ static NSString *dpMRKeyArtwork = nil;
 static NSString *dpMRKeyRate = nil;
 static NSString *dpMRKeyBundleID = nil;
 static NSString *dpMRKeyBundleID2 = nil;
+static NSString *dpMRKeyElapsed = nil;
+static NSString *dpMRKeyDuration = nil;
 
 static NSString *dpMRString(void *handle, const char *symbol) {
     CFStringRef *p = handle ? (CFStringRef *)dlsym(handle, symbol) : NULL;
@@ -428,6 +489,8 @@ static void dpLoadMediaRemote(void) {
     dpMRKeyRate = dpMRString(h, "kMRMediaRemoteNowPlayingInfoPlaybackRate");
     dpMRKeyBundleID = dpMRString(h, "kMRMediaRemoteNowPlayingInfoBundleIdentifier");
     dpMRKeyBundleID2 = dpMRString(h, "kMRMediaRemoteNowPlayingApplicationBundleIdentifier");
+    dpMRKeyElapsed = dpMRString(h, "kMRMediaRemoteNowPlayingInfoElapsedTime");
+    dpMRKeyDuration = dpMRString(h, "kMRMediaRemoteNowPlayingInfoDuration");
 }
 
 static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
@@ -476,6 +539,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL prefFlyIn;
 @property (nonatomic, assign) BOOL prefFlashlight;
 @property (nonatomic, assign) BOOL prefRinger;
+@property (nonatomic, assign) BOOL prefVolumeHUD;
+@property (nonatomic, assign) BOOL prefLyrics;
 @property (nonatomic, copy) NSString *prefEqColor;
 @property (nonatomic, assign) CGFloat prefCompactWidth;
 @property (nonatomic, assign) CGFloat prefAutoCollapse;
@@ -488,6 +553,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) NSUInteger musicArtHash;
 @property (nonatomic, assign) BOOL musicPlaying;
 @property (nonatomic, copy) NSString *musicBundleID;
+@property (nonatomic, assign) NSTimeInterval musicElapsed;
+@property (nonatomic, assign) NSTimeInterval musicDuration;
+@property (nonatomic, assign) NSTimeInterval musicInfoStamp;
+@property (nonatomic, strong) NSArray *lyricsLines;
+@property (nonatomic, copy) NSString *lyricsKey;
+@property (nonatomic, assign) BOOL lyricsFetching;
+@property (nonatomic, strong) UILabel *lyricsLabel;
+@property (nonatomic, strong) NSMutableDictionary *lyricsCache;
 
 // timer (built-in quick timer)
 @property (nonatomic, assign) NSInteger timerState; // 0 none, 1 running, 2 finished
@@ -551,14 +624,38 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL lockAnimOpen;
 @property (nonatomic, assign) NSTimeInterval lockAnimUntil;
 
+// volume HUD (iOS 16 style vertical pill)
+@property (nonatomic, strong) UIView *volumeHUD;
+@property (nonatomic, strong) UIView *volumeTrack;
+@property (nonatomic, strong) UIView *volumeFill;
+@property (nonatomic, strong) DPGlyphView *volumeIcon;
+@property (nonatomic, assign) BOOL volumeShown;
+@property (nonatomic, assign) CGFloat volumeLevel;
+@property (nonatomic, assign) NSTimeInterval volumeHideDate;
+
+// recording stop suppression
+@property (nonatomic, assign) NSTimeInterval recSuppressUntil;
+
 - (void)setupAll;
 - (void)setupLockObserver;
 - (void)handleLockStateChanged:(BOOL)locked;
 - (CGFloat)layoutWidth;
 - (UIColor *)eqColorForName:(NSString *)name;
 - (void)pollTorchAndRinger;
-- (void)refreshTorchState;
+- (unsigned long long)currentFlashlightLevel;
+- (CGFloat)fractionForTorchLevel:(unsigned long long)level;
+- (unsigned long long)torchLevelForFraction:(CGFloat)fraction;
+- (BOOL)readRingerMutedState:(BOOL *)outMuted;
+- (void)triggerRingerFeedbackMuted:(BOOL)muted;
 - (void)applyTorchLevel:(CGFloat)level;
+- (void)setupVolumeHUD;
+- (void)updateVolumeHUDFromEvent:(CGFloat)level;
+- (void)updateVolumeFill;
+- (void)hideVolumeHUDAnimated;
+- (NSTimeInterval)musicCurrentElapsed;
+- (void)fetchLyricsForTitle:(NSString *)title artist:(NSString *)artist;
+- (void)updateLyricsDisplay;
+- (void)mediaPrevious;
 - (void)onIslandPan:(UIPanGestureRecognizer *)recognizer;
 - (void)updateTorchBar;
 - (void)buildCompactFlashlightWidth:(CGFloat)w height:(CGFloat)h;
@@ -712,6 +809,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL fi = dpBool(@"flyin", YES);
     BOOL fl = dpBool(@"flashlight", YES);
     BOOL ri = dpBool(@"ringer", YES);
+    BOOL vh = dpBool(@"volumeHUD", YES);
+    BOOL ly = dpBool(@"lyrics", YES);
     NSString *eq = dpString(@"eqColor", @"pink");
     NSString *st = dpString(@"idleStyle", @"notch13");
     NSInteger style = DPIdleStyleNotch13;
@@ -729,6 +828,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
                    (mu != self.prefMusic) || (no != self.prefNotif) || (ca != self.prefCall) ||
                    (ba != self.prefBattery) || (ti != self.prefTimer) || (rc != self.prefRecording) ||
                    (fi != self.prefFlyIn) || (fl != self.prefFlashlight) || (ri != self.prefRinger) ||
+                   (vh != self.prefVolumeHUD) || (ly != self.prefLyrics) ||
                    ![eq isEqualToString:self.prefEqColor ?: @""] ||
                    (cw != self.prefCompactWidth) || (ac != self.prefAutoCollapse);
     self.prefEnabled = en;
@@ -742,6 +842,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefFlyIn = fi;
     self.prefFlashlight = fl;
     self.prefRinger = ri;
+    self.prefVolumeHUD = vh;
+    self.prefLyrics = ly;
     self.prefEqColor = eq;
     self.prefCompactWidth = cw;
     self.prefAutoCollapse = ac;
@@ -773,6 +875,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.island.userInteractionEnabled = YES;
     [self.rootView addSubview:self.island];
     [self setupDots];
+    [self setupVolumeHUD];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandTap:)];
     tap.delegate = self;
@@ -810,6 +913,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     pan.cancelsTouchesInView = NO;
     pan.maximumNumberOfTouches = 1;
     [self.island addGestureRecognizer:pan];
+    [pan requireGestureRecognizerToFail:press];
+    [swUp requireGestureRecognizerToFail:press];
 }
 
 - (void)rootViewDidLayout {
@@ -901,9 +1006,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 // ---------------------------------------------------------------- activity resolution
 - (BOOL)musicAvailable {
-    if (self.musicTitle.length == 0) return NO;
-    if (self.musicPlaying) return YES;
-    return (self.expanded && self.expandedActivity == DPActivityMusic);
+    // keep the music pill while paused: any current now-playing info keeps it on the island
+    return (self.musicTitle.length > 0);
 }
 
 - (BOOL)callActive {
@@ -940,7 +1044,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     if (self.prefRecording && self.screenRecording) [arr addObject:@(DPActivityRecording)];
     if (self.prefTimer && [self timerActive]) [arr addObject:@(DPActivityTimer)];
     if (self.prefFlashlight && self.torchOn) [arr addObject:@(DPActivityFlashlight)];
-    if (self.prefMusic && self.musicPlaying && self.musicTitle.length > 0) [arr addObject:@(DPActivityMusic)];
+    if (self.prefMusic && self.musicTitle.length > 0) [arr addObject:@(DPActivityMusic)];
     if (self.prefBattery) {
         if (self.charging) [arr addObject:@(DPActivityCharging)];
         else if ([self lowBattery]) [arr addObject:@(DPActivityLowBattery)];
@@ -986,6 +1090,12 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         }
         CGFloat w = self.prefCompactWidth;
         return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, DP_COMPACT_H);
+    }
+    if (activity == DPActivityRinger) {
+        // slightly enlarged pill (not expanded): bell on the left, state text on the right
+        CGFloat rw = 176.0;
+        CGFloat ry = [self isNotchStyle] ? 0.0 : DP_TOP_Y;
+        return CGRectMake((screenW - rw) / 2.0, ry, rw, DP_COMPACT_H);
     }
     CGFloat w = [self compactActivityWidth];
     if ([self isNotchStyle] && w > 236.0) w = 236.0;
@@ -1150,6 +1260,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.battView = nil;
     self.levelTrack = nil;
     self.levelFill = nil;
+    self.lyricsLabel = nil;
     CGFloat w = f.size.width, h = f.size.height;
     if (!self.expanded) {
         switch (activity) {
@@ -1204,11 +1315,12 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)buildCompactEmptyWidth:(CGFloat)w height:(CGFloat)h {
     // pure black idle shape — no camera / speaker decorations; only a padlock on the lock screen
     if (self.deviceLocked || self.lockAnimOpen) {
-        CGFloat ls = 16.0;
-        DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake((w - ls) / 2.0, (h - ls * 1.06) / 2.0 + 0.5, ls, ls * 1.06)];
+        // padlock sits on the LEFT side of the notch, fully visible
+        CGFloat ls = 15.0, lh = 18.0;
+        DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake(20.0, (h - lh) / 2.0, ls, lh)];
         lock.backgroundColor = [UIColor clearColor];
         lock.glyph = self.deviceLocked ? DPGlyphLockClosed : DPGlyphLockOpen;
-        lock.tint = [UIColor colorWithWhite:0.93 alpha:1.0];
+        lock.tint = [UIColor colorWithWhite:0.94 alpha:1.0];
         [self.island addSubview:lock];
     }
 }
@@ -1322,30 +1434,43 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     UIImageView *art = [self iconViewWithImage:self.musicArt frame:CGRectMake(16.0, (h - artSize) / 2.0, artSize, artSize) radius:12.0 fallback:@"♪" fontSize:24.0];
     [self.island addSubview:art];
 
+    CGFloat textW = w - 80.0 - 160.0;
+    if (textW < 90.0) textW = 90.0;
+
     UILabel *title = dpLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-    title.frame = CGRectMake(80.0, 16.0, w - 80.0 - 112.0, 21.0);
+    title.frame = CGRectMake(80.0, 9.0, textW, 20.0);
     title.text = self.musicTitle.length ? self.musicTitle : @"未知歌曲";
     [self.island addSubview:title];
 
-    UILabel *artist = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular], dpGrayText());
-    artist.frame = CGRectMake(80.0, 40.0, w - 80.0 - 112.0, 17.0);
+    UILabel *artist = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular], dpGrayText());
+    artist.frame = CGRectMake(80.0, 29.0, textW, 16.0);
     artist.text = self.musicArtist.length ? self.musicArtist : @"未知艺术家";
     [self.island addSubview:artist];
 
-    UILabel *status = dpLabel([UIFont systemFontOfSize:10.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
-    status.frame = CGRectMake(80.0, 62.0, 120.0, 14.0);
-    status.text = self.musicPlaying ? @"正在播放" : @"已暂停";
-    [self.island addSubview:status];
+    UILabel *lyric = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.92 alpha:0.95]);
+    lyric.numberOfLines = 2;
+    lyric.lineBreakMode = NSLineBreakByTruncatingTail;
+    lyric.frame = CGRectMake(80.0, 46.0, textW, 33.0);
+    lyric.text = @"正在播放";
+    [self.island addSubview:lyric];
+    self.lyricsLabel = lyric;
 
-    DPControlButton *play = [DPControlButton glyphButton:(self.musicPlaying ? DPGlyphPause : DPGlyphPlay) background:dpFill() foreground:[UIColor whiteColor] diameter:36.0];
-    play.center = CGPointMake(w - 76.0, h / 2.0);
+    DPControlButton *prev = [DPControlButton glyphButton:DPGlyphPrev background:dpFill() foreground:[UIColor whiteColor] diameter:34.0];
+    prev.center = CGPointMake(w - 126.0, h / 2.0);
+    [prev addTarget:self action:@selector(mediaPrevious) forControlEvents:UIControlEventTouchUpInside];
+    [self.island addSubview:prev];
+
+    DPControlButton *play = [DPControlButton glyphButton:(self.musicPlaying ? DPGlyphPause : DPGlyphPlay) background:dpFill() foreground:[UIColor whiteColor] diameter:34.0];
+    play.center = CGPointMake(w - 74.0, h / 2.0);
     [play addTarget:self action:@selector(mediaPlayPause) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:play];
 
-    DPControlButton *next = [DPControlButton glyphButton:DPGlyphNext background:dpFill() foreground:[UIColor whiteColor] diameter:36.0];
-    next.center = CGPointMake(w - 32.0, h / 2.0);
+    DPControlButton *next = [DPControlButton glyphButton:DPGlyphNext background:dpFill() foreground:[UIColor whiteColor] diameter:34.0];
+    next.center = CGPointMake(w - 22.0, h / 2.0);
     [next addTarget:self action:@selector(mediaNext) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:next];
+
+    [self updateLyricsDisplay];
 }
 
 - (void)buildExpandedTimerWidth:(CGFloat)w height:(CGFloat)h {
@@ -1572,15 +1697,15 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (void)buildCompactRingerWidth:(CGFloat)w height:(CGFloat)h muted:(BOOL)muted {
-    UILabel *badge = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightBold], muted ? dpOrange() : dpGreen());
-    badge.text = muted ? @"静" : @"铃";
-    badge.textAlignment = NSTextAlignmentCenter;
-    badge.frame = CGRectMake(12.0, 0, 20.0, h);
-    badge.center = CGPointMake(badge.center.x, h / 2.0);
-    [self.island addSubview:badge];
-    UILabel *tag = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+    UIColor *tint = muted ? dpOrange() : dpGreen();
+    DPGlyphView *bell = [[DPGlyphView alloc] initWithFrame:CGRectMake(16.0, (h - 16.0) / 2.0, 16.0, 16.0)];
+    bell.glyph = muted ? DPGlyphBellSlash : DPGlyphBell;
+    bell.tint = tint;
+    bell.backgroundColor = [UIColor clearColor];
+    [self.island addSubview:bell];
+    UILabel *tag = dpLabel([UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold], [UIColor whiteColor]);
     tag.text = muted ? @"静音模式" : @"响铃模式";
-    tag.frame = CGRectMake(36.0, 0, w - 50.0, h);
+    tag.frame = CGRectMake(40.0, 0, w - 40.0 - 12.0, h);
     tag.center = CGPointMake(tag.center.x, h / 2.0);
     [self.island addSubview:tag];
 }
@@ -1713,21 +1838,24 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         [self stopScreenRecording];
         return;
     }
+    if (cur == DPActivityRinger) return;
     self.expanded = YES;
     self.expandedActivity = cur;
     self.expandTime = now;
     [self renderAnimated:YES];
 }
 
-// 空闲时轻点：稍微变大弹一下（不展开面板）
+// 空闲时轻点：稍微变大弹一下（不展开面板；只向下/左右各扩几 pt，保持贴顶，不漏出缝隙）
 - (void)playIdleBounce {
     if (!self.island || self.island.hidden) return;
     self.expandTime = [NSDate timeIntervalSinceReferenceDate];
-    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self.island.transform = CGAffineTransformMakeScale(1.14, 1.22);
+    CGRect base = self.island.frame;
+    CGRect big = CGRectMake(base.origin.x - 4.0, base.origin.y, base.size.width + 8.0, base.size.height + 2.5);
+    [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.island.frame = big;
     } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.50 delay:0 usingSpringWithDamping:0.52 initialSpringVelocity:0.9 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-            self.island.transform = CGAffineTransformIdentity;
+        [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.66 initialSpringVelocity:0.7 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self.island.frame = base;
         } completion:nil];
     }];
 }
@@ -1739,7 +1867,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.activityHidden = NO;
     if (!self.expanded) {
         DPActivity prim = [self currentActivity];
-        if (prim == DPActivityNone) prim = DPActivityNone; // idle -> hub
+        if (prim == DPActivityRinger) prim = DPActivityNone; // ringer pill never expands
         self.expanded = YES;
         self.expandedActivity = prim;
     }
@@ -1974,6 +2102,8 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         NSString *artist = @"";
         NSData *art = nil;
         double rate = 0.0;
+        double elapsed = -1.0;
+        double duration = 0.0;
         if ([d isKindOfClass:[NSDictionary class]]) {
             id t = dpMRKeyTitle ? d[dpMRKeyTitle] : nil;
             if ([t isKindOfClass:[NSString class]]) title = t;
@@ -1983,6 +2113,10 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
             if ([ad isKindOfClass:[NSData class]]) art = ad;
             id r = dpMRKeyRate ? d[dpMRKeyRate] : nil;
             if ([r respondsToSelector:@selector(doubleValue)]) rate = [r doubleValue];
+            id el = dpMRKeyElapsed ? d[dpMRKeyElapsed] : nil;
+            if ([el respondsToSelector:@selector(doubleValue)]) elapsed = [el doubleValue];
+            id du = dpMRKeyDuration ? d[dpMRKeyDuration] : nil;
+            if ([du respondsToSelector:@selector(doubleValue)]) duration = [du doubleValue];
             id b1 = dpMRKeyBundleID ? d[dpMRKeyBundleID] : nil;
             if ([b1 isKindOfClass:[NSString class]]) {
                 ss.musicBundleID = b1;
@@ -1992,10 +2126,25 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
             }
         }
         __block BOOL changed = NO;
+        BOOL trackChanged = NO;
         if (![title isEqualToString:ss.musicTitle ?: @""] || ![artist isEqualToString:ss.musicArtist ?: @""]) {
             ss.musicTitle = title;
             ss.musicArtist = artist;
             changed = YES;
+            trackChanged = YES;
+        }
+        if (elapsed >= 0.0) {
+            ss.musicElapsed = elapsed;
+            ss.musicInfoStamp = [NSDate timeIntervalSinceReferenceDate];
+        }
+        if (duration > 0.0) ss.musicDuration = duration;
+        if (trackChanged && title.length > 0 && ss.prefLyrics) {
+            [ss fetchLyricsForTitle:title artist:artist];
+        }
+        if (title.length == 0) {
+            ss.lyricsLines = nil;
+            ss.lyricsKey = nil;
+            ss.lyricsFetching = NO;
         }
         NSUInteger nh = art.length ? (art.length * 131 + 7) : 0;
         if (nh != ss.musicArtHash) {
@@ -2026,6 +2175,7 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
             BOOL p = playing && (s2.musicTitle.length > 0);
             if (p != s2.musicPlaying) {
                 s2.musicPlaying = p;
+                s2.musicInfoStamp = [NSDate timeIntervalSinceReferenceDate];
                 if (p) s2.activityHidden = NO;
                 changed = YES;
             }
@@ -2064,6 +2214,152 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [[DIIsland shared] refreshMedia];
     });
+}
+
+- (void)mediaPrevious {
+    if (dpMRSend) dpMRSend(5, NULL);
+    [self bumpExpandTime];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[DIIsland shared] refreshMedia];
+    });
+}
+
+- (NSTimeInterval)musicCurrentElapsed {
+    NSTimeInterval el = self.musicElapsed;
+    if (self.musicPlaying) el += MAX(0.0, [NSDate timeIntervalSinceReferenceDate] - self.musicInfoStamp);
+    if (el < 0.0) el = 0.0;
+    if (self.musicDuration > 1.0 && el > self.musicDuration) el = self.musicDuration;
+    return el;
+}
+
+static NSArray *dpParseLRC(NSString *lrc) {
+    if (![lrc isKindOfClass:[NSString class]] || lrc.length == 0) return nil;
+    NSMutableArray *out = [NSMutableArray array];
+    NSArray *rawLines = [lrc componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    for (NSString *raw in rawLines) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (![line hasPrefix:@"["]) continue;
+        NSRange close = [line rangeOfString:@"]"];
+        if (close.location == NSNotFound) continue;
+        NSString *tag = [line substringWithRange:NSMakeRange(1, close.location - 1)];
+        NSArray *parts = [tag componentsSeparatedByString:@":"];
+        if (parts.count < 2) continue;
+        double t = [[parts objectAtIndex:0] doubleValue] * 60.0 + [[parts objectAtIndex:1] doubleValue];
+        if (t <= 0.0 || t > 7200.0) continue;
+        NSString *text = [[line substringFromIndex:close.location + 1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (text.length == 0) continue;
+        [out addObject:@{ @"t": @(t), @"s": text }];
+    }
+    [out sortUsingComparator:^NSComparisonResult(id a, id b) {
+        double ta = [a[@"t"] doubleValue], tb = [b[@"t"] doubleValue];
+        if (ta < tb) return NSOrderedAscending;
+        if (ta > tb) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    return out.count ? out : nil;
+}
+
+- (void)fetchLyricsForTitle:(NSString *)title artist:(NSString *)artist {
+    if (title.length == 0) return;
+    if (!self.lyricsCache) self.lyricsCache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%@|%@", title, artist ?: @""];
+    if ([key isEqualToString:self.lyricsKey ?: @""] && !self.lyricsFetching) {
+        if (self.lyricsLines.count > 0) return;
+    }
+    self.lyricsKey = key;
+    self.lyricsLines = nil;
+    self.lyricsFetching = YES;
+    id cached = self.lyricsCache[key];
+    if (cached) {
+        self.lyricsFetching = NO;
+        if ([cached isKindOfClass:[NSArray class]] && [(NSArray *)cached count] > 0) {
+            self.lyricsLines = cached;
+        }
+        self.needsRender = YES;
+        return;
+    }
+    __weak DIIsland *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *q = [NSString stringWithFormat:@"%@ %@", title, artist ?: @""];
+        NSString *enc = [q stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+        NSURL *u1 = [NSURL URLWithString:[NSString stringWithFormat:@"https://music.163.com/api/search/get?s=%@&type=1&limit=1", enc]];
+        NSURLSession *session = [NSURLSession sharedSession];
+        if (!u1) return;
+        NSURLSessionDataTask *t1 = [session dataTaskWithURL:u1 completionHandler:^(NSData *d1, NSURLResponse *r1, NSError *e1) {
+            NSNumber *songID = nil;
+            if (d1) {
+                id j = [NSJSONSerialization JSONObjectWithData:d1 options:0 error:nil];
+                if ([j isKindOfClass:[NSDictionary class]]) {
+                    id res = j[@"result"];
+                    if ([res isKindOfClass:[NSDictionary class]]) {
+                        id songs = res[@"songs"];
+                        if ([songs isKindOfClass:[NSArray class]] && [songs count] > 0) {
+                            id s0 = songs[0];
+                            if ([s0 isKindOfClass:[NSDictionary class]] && [s0[@"id"] respondsToSelector:@selector(longLongValue)]) {
+                                songID = @([s0[@"id"] longLongValue]);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!songID) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    DIIsland *ss = weakSelf;
+                    if (!ss) return;
+                    ss.lyricsCache[key] = @[];
+                    if ([ss.lyricsKey isEqualToString:key]) {
+                        ss.lyricsFetching = NO;
+                        ss.lyricsLines = nil;
+                        ss.needsRender = YES;
+                    }
+                });
+                return;
+            }
+            NSURL *u2 = [NSURL URLWithString:[NSString stringWithFormat:@"https://music.163.com/api/song/lyric?id=%@&lv=1&kv=1&tv=-1", songID]];
+            NSURLSessionDataTask *t2 = [session dataTaskWithURL:u2 completionHandler:^(NSData *d2, NSURLResponse *r2, NSError *e2) {
+                NSString *lrc = nil;
+                if (d2) {
+                    id j2 = [NSJSONSerialization JSONObjectWithData:d2 options:0 error:nil];
+                    if ([j2 isKindOfClass:[NSDictionary class]]) {
+                        id l = j2[@"lrc"];
+                        if ([l isKindOfClass:[NSDictionary class]] && [l[@"lyric"] isKindOfClass:[NSString class]]) lrc = l[@"lyric"];
+                    }
+                }
+                NSArray *lines = dpParseLRC(lrc);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    DIIsland *ss = weakSelf;
+                    if (!ss) return;
+                    ss.lyricsCache[key] = lines ?: @[];
+                    if ([ss.lyricsKey isEqualToString:key]) {
+                        ss.lyricsFetching = NO;
+                        ss.lyricsLines = lines;
+                        ss.needsRender = YES;
+                    }
+                });
+            }];
+            [t2 resume];
+        }];
+        [t1 resume];
+    });
+}
+
+- (void)updateLyricsDisplay {
+    if (!self.lyricsLabel) return;
+    NSString *text = nil;
+    if (self.lyricsLines.count > 0) {
+        NSTimeInterval t = [self musicCurrentElapsed];
+        NSString *cur = nil;
+        for (NSDictionary *ln in self.lyricsLines) {
+            if ([ln[@"t"] doubleValue] <= t + 0.25) cur = ln[@"s"];
+            else break;
+        }
+        text = cur.length ? cur : @"♪";
+    } else if (self.lyricsFetching) {
+        text = @"正在加载歌词…";
+    } else {
+        text = self.musicPlaying ? @"正在播放" : @"已暂停";
+    }
+    if (![self.lyricsLabel.text isEqualToString:text]) self.lyricsLabel.text = text;
 }
 
 // ---------------------------------------------------------------- call
@@ -2389,8 +2685,8 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     } @catch (NSException *exception) {
         recSays = NO;
     }
-    // Must ALSO see the red recording-indicator window inside SpringBoard; prevents a stuck "recording" pill
-    BOOL on = recSays && [self recordingIndicatorWindowVisible];
+    // isRecording is the accurate flag; systemRecording was always true in SpringBoard (caused the stuck pill)
+    BOOL on = recSays && ([NSDate timeIntervalSinceReferenceDate] >= self.recSuppressUntil);
     if (on && !self.screenRecording) {
         self.screenRecording = YES;
         self.recStartTime = [NSDate timeIntervalSinceReferenceDate];
@@ -2428,7 +2724,8 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         } @catch (NSException *exception) {
         }
     }
-    // optimistic UI; poll will re-sync within a second
+    // optimistic UI; poll will re-sync within a second, but suppress stale "still recording" for a short while
+    self.recSuppressUntil = [NSDate timeIntervalSinceReferenceDate] + 4.0;
     self.screenRecording = NO;
     if (self.expanded && self.expandedActivity == DPActivityRecording) {
         self.expanded = NO;
@@ -2451,90 +2748,109 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     return [self formatSeconds:secs];
 }
 
-// ---------------------------------------------------------------- flashlight (torch) + ringer switch
-- (void)refreshTorchState {
-    if (!self.prefFlashlight) {
-        if (self.torchOn) {
-            self.torchOn = NO;
-            self.needsRender = YES;
-        }
-        return;
-    }
-    if (self.torchDragging) return;
-    BOOL on = NO;
-    CGFloat lv = 0.0;
+// ---------------------------------------------------------------- flashlight (torch) + ringer switch + volume HUD
+- (unsigned long long)currentFlashlightLevel {
+    unsigned long long lv = 1;
     @try {
-        static AVCaptureDevice *dev = nil;
-        static BOOL tried = NO;
-        if (!tried) {
-            tried = YES;
-            dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-        }
-        if (dev) {
-            on = (dev.torchMode == AVCaptureTorchModeOn);
-            if (on) {
-                lv = dev.torchLevel;
-                if (lv < 0.02) lv = 0.02;
-                if (lv > 1.0) lv = 1.0;
-            }
+        Class c = NSClassFromString(@"SBUIFlashlightController");
+        SEL sh = sel_registerName("sharedInstance");
+        if (c && [c respondsToSelector:sh]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
+            SEL ls = sel_registerName("level");
+            if (inst && [inst respondsToSelector:ls]) lv = ((unsigned long long (*)(id, SEL))objc_msgSend)(inst, ls);
         }
     } @catch (NSException *exception) {
-        on = NO;
     }
-    if (on && !self.torchOn) {
-        self.torchOn = YES;
-        self.torchLevel = lv;
-        self.activityHidden = NO;
-        if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
-            self.expanded = YES;
-            self.expandedActivity = DPActivityFlashlight;
-        }
-        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
-        self.needsRender = YES;
-    } else if (!on && self.torchOn) {
-        self.torchOn = NO;
-        if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
-            self.expanded = NO;
-            self.expandedActivity = DPActivityNone;
-        }
-        self.needsRender = YES;
-    } else if (on && self.torchOn) {
-        if (fabs(lv - self.torchLevel) > 0.04) {
-            self.torchLevel = lv;
-            if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
-                [self updateTorchBar];
-            } else {
+    return lv;
+}
+
+- (CGFloat)fractionForTorchLevel:(unsigned long long)level {
+    unsigned long long l = level > 2 ? 2 : level;
+    return ((CGFloat)l + 1.0) / 3.0;
+}
+
+- (unsigned long long)torchLevelForFraction:(CGFloat)fraction {
+    int l = (int)floor(MAX(0.0, MIN(1.0, fraction)) * 3.0);
+    if (l < 0) l = 0;
+    if (l > 2) l = 2;
+    return (unsigned long long)l;
+}
+
+- (void)handleTorchPowerChanged:(BOOL)on {
+    void (^work)(void) = ^{
+        if (!self.prefEnabled) return;
+        if (on) {
+            if (self.torchOn) return;
+            self.torchOn = YES;
+            self.torchDragging = NO;
+            self.torchLevel = [self fractionForTorchLevel:[self currentFlashlightLevel]];
+            if (!self.prefFlashlight) {
                 self.needsRender = YES;
+                return;
             }
+            self.activityHidden = NO;
+            if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
+                self.expanded = YES;
+                self.expandedActivity = DPActivityFlashlight;
+            }
+            self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+            self.needsRender = YES;
+            [self renderAnimated:YES];
+        } else {
+            if (!self.torchOn) return;
+            self.torchOn = NO;
+            self.torchDragging = NO;
+            if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
+                self.expanded = NO;
+                self.expandedActivity = DPActivityNone;
+            }
+            self.needsRender = YES;
+            [self renderAnimated:YES];
         }
-    }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)handleTorchLevelChanged:(unsigned long long)level {
+    void (^work)(void) = ^{
+        if (!self.torchOn) return;
+        self.torchLevel = [self fractionForTorchLevel:level];
+        if (self.torchDragging) return;
+        if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
+            [self updateTorchBar];
+        } else {
+            self.needsRender = YES;
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 - (void)applyTorchLevel:(CGFloat)level {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - self.lastTorchApply < 0.07) return;
     self.lastTorchApply = now;
+    unsigned long long target = [self torchLevelForFraction:level];
     @try {
-        AVCaptureDevice *dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-        if (dev && [dev isTorchAvailable]) {
-            if ([dev lockForConfiguration:nil]) {
-                CGFloat lv = MAX(0.02, MIN(1.0, level));
-                [dev setTorchModeOnWithLevel:lv error:nil];
-                [dev unlockForConfiguration];
+        Class c = NSClassFromString(@"SBUIFlashlightController");
+        SEL sh = sel_registerName("sharedInstance");
+        if (c && [c respondsToSelector:sh]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
+            SEL sl = sel_registerName("setLevel:");
+            if (inst && [inst respondsToSelector:sl]) {
+                ((void (*)(id, SEL, unsigned long long))objc_msgSend)(inst, sl, target);
             }
         }
     } @catch (NSException *exception) {
     }
+    self.torchLevel = [self fractionForTorchLevel:target];
+    [self updateTorchBar];
 }
 
-- (void)pollTorchAndRinger {
-    [self refreshTorchState];
-    if (!self.prefRinger) {
-        self.ringerInitialized = YES;
-        return;
-    }
-    BOOL muted = NO;
+- (BOOL)readRingerMutedState:(BOOL *)outMuted {
     BOOL ok = NO;
+    BOOL muted = NO;
     @try {
         Class mc = NSClassFromString(@"SBMediaController");
         SEL sh = sel_registerName("sharedInstance");
@@ -2549,24 +2865,174 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     } @catch (NSException *exception) {
         ok = NO;
     }
-    if (!ok) return;
+    if (outMuted) *outMuted = muted;
+    return ok;
+}
+
+- (void)triggerRingerFeedbackMuted:(BOOL)muted {
+    if (!self.prefEnabled || !self.prefRinger) return;
+    self.ringerMuted = muted;
+    self.ringerUntil = [NSDate timeIntervalSinceReferenceDate] + 1.35;
+    AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
+    self.activityHidden = NO;
+    // never expands: shows as a slightly enlarged compact pill with bell + state text
+    if (self.expanded && self.expandedActivity == DPActivityRinger) {
+        self.expanded = NO;
+        self.expandedActivity = DPActivityNone;
+    }
+    self.needsRender = YES;
+}
+
+- (void)handleRingerHUDActivate:(int)mode {
+    void (^work)(void) = ^{
+        if (!self.prefEnabled || !self.prefRinger) return;
+        BOOL muted = (mode != 0);
+        BOOL ok = [self readRingerMutedState:&muted];
+        [self triggerRingerFeedbackMuted:muted];
+        if (ok) {
+            __weak DIIsland *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                DIIsland *ss = weakSelf;
+                if (!ss) return;
+                BOOL m2 = muted;
+                if ([ss readRingerMutedState:&m2] && m2 != ss.ringerMuted) {
+                    ss.ringerMuted = m2;
+                    ss.needsRender = YES;
+                }
+            });
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)pollTorchAndRinger {
+    if (!self.prefRinger) {
+        self.ringerInitialized = YES;
+        return;
+    }
+    BOOL muted = NO;
+    if (![self readRingerMutedState:&muted]) return;
     if (!self.ringerInitialized) {
         self.ringerInitialized = YES;
         self.ringerMuted = muted;
         return;
     }
     if (muted != self.ringerMuted) {
-        self.ringerMuted = muted;
-        self.ringerUntil = [NSDate timeIntervalSinceReferenceDate] + 1.15;
-        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
-        self.activityHidden = NO;
-        if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
-            self.expanded = YES;
-            self.expandedActivity = DPActivityRinger;
-        }
-        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
-        self.needsRender = YES;
+        [self triggerRingerFeedbackMuted:muted];
     }
+}
+
+// ---------------------------------------------------------------- volume HUD (iOS 16 style vertical pill)
+- (BOOL)volumeHUDEnabled {
+    return (self.prefEnabled && self.prefVolumeHUD);
+}
+
+- (void)setupVolumeHUD {
+    if (self.volumeHUD) return;
+    CGFloat w = 46.0, h = 150.0;
+    UIView *hud = [[UIView alloc] initWithFrame:CGRectMake(16.0, 64.0, w, h)];
+    hud.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.08 alpha:0.92];
+    hud.layer.cornerRadius = w / 2.0;
+    hud.layer.borderWidth = 0.8;
+    hud.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    hud.clipsToBounds = YES;
+    hud.userInteractionEnabled = NO;
+    hud.alpha = 0.0;
+    hud.hidden = YES;
+
+    DPGlyphView *icon = [[DPGlyphView alloc] initWithFrame:CGRectMake((w - 18.0) / 2.0, 12.0, 18.0, 18.0)];
+    icon.glyph = DPGlyphSpeaker;
+    icon.tint = [UIColor colorWithWhite:0.96 alpha:1.0];
+    icon.backgroundColor = [UIColor clearColor];
+    [hud addSubview:icon];
+    self.volumeIcon = icon;
+
+    UIView *track = [[UIView alloc] initWithFrame:CGRectMake((w - 12.0) / 2.0, 40.0, 12.0, h - 54.0)];
+    track.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+    track.layer.cornerRadius = 6.0;
+    track.clipsToBounds = YES;
+    [hud addSubview:track];
+    self.volumeTrack = track;
+
+    UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(0.0, track.bounds.size.height, 12.0, 0.0)];
+    fill.backgroundColor = [UIColor whiteColor];
+    fill.layer.cornerRadius = 6.0;
+    [track addSubview:fill];
+    self.volumeFill = fill;
+
+    [self.rootView addSubview:hud];
+    self.volumeHUD = hud;
+}
+
+- (void)updateVolumeFill {
+    if (!self.volumeTrack || !self.volumeFill) return;
+    CGFloat th = self.volumeTrack.bounds.size.height;
+    CGFloat lv = MAX(0.0, MIN(1.0, self.volumeLevel));
+    CGFloat fh = MAX(0.0, th * lv);
+    CGRect fr = CGRectMake(0.0, th - fh, 12.0, fh);
+    [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.volumeFill.frame = fr;
+    } completion:nil];
+    [self.volumeIcon setTint:(lv <= 0.001 ? [UIColor colorWithWhite:0.5 alpha:1.0] : [UIColor whiteColor])];
+}
+
+- (void)updateVolumeHUDFromEvent:(CGFloat)level {
+    self.volumeLevel = MAX(0.0, MIN(1.0, level));
+    self.volumeHideDate = [NSDate timeIntervalSinceReferenceDate] + 1.5;
+    if (!self.volumeHUD) return;
+    if (!self.volumeShown) {
+        self.volumeShown = YES;
+        self.volumeHUD.hidden = NO;
+        self.volumeHUD.transform = CGAffineTransformMakeScale(0.72, 0.72);
+        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            self.volumeHUD.alpha = 1.0;
+            self.volumeHUD.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
+    [self updateVolumeFill];
+}
+
+- (void)hideVolumeHUDAnimated {
+    if (!self.volumeHUD || !self.volumeShown) return;
+    self.volumeShown = NO;
+    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.volumeHUD.alpha = 0.0;
+        self.volumeHUD.transform = CGAffineTransformMakeScale(0.82, 0.82);
+    } completion:^(BOOL finished) {
+        if (!self.volumeShown) {
+            self.volumeHUD.hidden = YES;
+            self.volumeHUD.transform = CGAffineTransformIdentity;
+        }
+    }];
+}
+
+- (void)handleVolumeHUDWithMode:(int)mode volume:(float)volume {
+    void (^work)(void) = ^{
+        if (!self.prefEnabled) return;
+        [self updateVolumeHUDFromEvent:(CGFloat)volume];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)updateVolumeFromSystem:(float)volume {
+    void (^work)(void) = ^{
+        if (!self.volumeShown) return;
+        self.volumeLevel = MAX(0.0, MIN(1.0, (CGFloat)volume));
+        self.volumeHideDate = [NSDate timeIntervalSinceReferenceDate] + 1.5;
+        [self updateVolumeFill];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)forceHideVolumeHUD {
+    void (^work)(void) = ^{
+        [self hideVolumeHUDAnimated];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 // ---------------------------------------------------------------- lock screen state (padlock on the notch)
@@ -2592,7 +3058,7 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         self.deviceLocked = locked;
         if (was && !locked) {
             self.lockAnimOpen = YES;
-            self.lockAnimUntil = [NSDate timeIntervalSinceReferenceDate] + 0.9;
+            self.lockAnimUntil = [NSDate timeIntervalSinceReferenceDate] + 2.0;
         } else if (!locked) {
             self.lockAnimOpen = NO;
         }
@@ -2720,6 +3186,9 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
             self.lockAnimOpen = NO;
             self.needsRender = YES;
         }
+        if (self.volumeShown && tickNow >= self.volumeHideDate) {
+            [self hideVolumeHUDAnimated];
+        }
         if (self.timerState == 1 && self.timerEndDate && [self.timerEndDate timeIntervalSinceNow] <= 0.0) {
             [self timerFinish];
         }
@@ -2772,6 +3241,7 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         }
     } else if (act == DPActivityMusic) {
         if (self.eqView) [self.eqView advance];
+        [self updateLyricsDisplay];
     } else if (act == DPActivityFlashlight) {
         if (!self.torchDragging) [self updateTorchBar];
     } else if (act == DPActivityCharging || act == DPActivityLowBattery) {
