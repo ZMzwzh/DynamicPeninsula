@@ -1,4 +1,4 @@
-// DynamicPeninsula (灵动半岛) — Dynamic-Island style top overlay for iOS 12 (iPhone 6)
+// DynamicPeninsula (灵动半岛) v1.1 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
 // Injected into SpringBoard. All private APIs are resolved dynamically and guarded.
 
 #import "DIIsland.h"
@@ -12,6 +12,7 @@
 #define DP_DOMAIN @"com.qwenwork.dynamicpeninsula"
 #define DP_TOP_Y 2.0
 #define DP_COMPACT_H 34.0
+#define DP_EXPANDED_EAR 70.0
 
 typedef NS_ENUM(NSInteger, DPActivity) {
     DPActivityNone = 0,
@@ -21,6 +22,14 @@ typedef NS_ENUM(NSInteger, DPActivity) {
     DPActivityNotification,
     DPActivityCharging,
     DPActivityLowBattery
+};
+
+// idle styles
+enum {
+    DPIdleStyleNotch13 = 0,   // 13 mini style small notch (default)
+    DPIdleStyleNotch12 = 1,   // wider notch
+    DPIdleStyleCapsule = 2,   // floating capsule (dynamic island pill)
+    DPIdleStyleNone = 3       // nothing when idle
 };
 
 typedef NS_ENUM(NSInteger, DPGlyph) {
@@ -42,6 +51,13 @@ static CGFloat dpDouble(NSString *key, CGFloat def) {
     id v = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)DP_DOMAIN);
     if (!v) return def;
     if ([v respondsToSelector:@selector(doubleValue)]) return (CGFloat)[v doubleValue];
+    return def;
+}
+
+static NSString *dpString(NSString *key, NSString *def) {
+    id v = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)DP_DOMAIN);
+    if (!v) return def;
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
     return def;
 }
 
@@ -357,9 +373,17 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, strong) DPEqualizerView *eqView;
 @property (nonatomic, strong) DPBatteryView *battView;
 
+// status-bar time chip (shown in the left ear whenever the island covers the stock centered clock)
+@property (nonatomic, strong) UIView *timeChip;
+@property (nonatomic, strong) UILabel *timeLabel;
+@property (nonatomic, copy) NSString *timeText;
+@property (nonatomic, assign) CGFloat timeTextWidth;
+
 // prefs
 @property (nonatomic, assign) BOOL prefEnabled;
 @property (nonatomic, assign) BOOL prefLens;
+@property (nonatomic, assign) NSInteger prefIdleStyle;
+@property (nonatomic, assign) BOOL prefTimeChip;
 @property (nonatomic, assign) BOOL prefMusic;
 @property (nonatomic, assign) BOOL prefNotif;
 @property (nonatomic, assign) BOOL prefCall;
@@ -400,10 +424,17 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 - (void)setupAll;
 - (void)setupWindow;
+- (void)setupTimeChip;
 - (void)setupMedia;
 - (void)setupBattery;
 - (void)setupCalls;
 - (void)loadPrefs;
+- (BOOL)isNotchStyle;
+- (CGFloat)compactActivityWidth;
+- (CGFloat)cornerRadiusForActivity:(DPActivity)activity expanded:(BOOL)expanded;
+- (CACornerMask)maskedCornersForActivity:(DPActivity)activity expanded:(BOOL)expanded;
+- (BOOL)islandHiddenForActivity:(DPActivity)activity expanded:(BOOL)expanded;
+- (void)updateClockText;
 - (DPActivity)currentActivity;
 - (BOOL)musicAvailable;
 - (BOOL)callActive;
@@ -469,6 +500,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     if (self) {
         _prefCompactWidth = 126.0;
         _prefAutoCollapse = 6.0;
+        _prefIdleStyle = -1;
+        _prefTimeChip = NO;
         _timerState = 0;
         _batteryLevel = -1.0f;
     }
@@ -504,11 +537,17 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)loadPrefs {
     BOOL en = dpBool(@"enabled", YES);
     BOOL lens = dpBool(@"lens", YES);
+    BOOL tc = dpBool(@"timeChip", YES);
     BOOL mu = dpBool(@"music", YES);
     BOOL no = dpBool(@"notifications", YES);
     BOOL ca = dpBool(@"calls", YES);
     BOOL ba = dpBool(@"battery", YES);
     BOOL ti = dpBool(@"timer", YES);
+    NSString *st = dpString(@"idleStyle", @"notch13");
+    NSInteger style = DPIdleStyleNotch13;
+    if ([st isEqualToString:@"notch12"]) style = DPIdleStyleNotch12;
+    else if ([st isEqualToString:@"capsule"]) style = DPIdleStyleCapsule;
+    else if ([st isEqualToString:@"none"]) style = DPIdleStyleNone;
     CGFloat cw = dpDouble(@"compactWidth", 126.0);
     if (cw < 104.0) cw = 104.0;
     if (cw > 170.0) cw = 170.0;
@@ -516,11 +555,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     if (ac < 2.0) ac = 2.0;
     if (ac > 15.0) ac = 15.0;
 
-    BOOL changed = (en != self.prefEnabled) || (lens != self.prefLens) || (mu != self.prefMusic) ||
+    BOOL changed = (en != self.prefEnabled) || (lens != self.prefLens) || (tc != self.prefTimeChip) ||
+                   (style != self.prefIdleStyle) || (mu != self.prefMusic) ||
                    (no != self.prefNotif) || (ca != self.prefCall) || (ba != self.prefBattery) ||
                    (ti != self.prefTimer) || (cw != self.prefCompactWidth) || (ac != self.prefAutoCollapse);
     self.prefEnabled = en;
     self.prefLens = lens;
+    self.prefTimeChip = tc;
+    self.prefIdleStyle = style;
     self.prefMusic = mu;
     self.prefNotif = no;
     self.prefCall = ca;
@@ -546,18 +588,60 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     root.view.frame = self.window.bounds;
     self.window.rootViewController = root;
 
-    self.island = [[UIView alloc] initWithFrame:CGRectMake((screenW - 126.0) / 2.0, DP_TOP_Y, 126.0, DP_COMPACT_H)];
+    self.island = [[UIView alloc] initWithFrame:CGRectMake((screenW - 162.0) / 2.0, 0.0, 162.0, 32.0)];
     self.island.backgroundColor = [UIColor blackColor];
-    self.island.layer.cornerRadius = DP_COMPACT_H / 2.0;
+    self.island.layer.cornerRadius = 16.0;
     self.island.clipsToBounds = YES;
     self.island.userInteractionEnabled = YES;
     [root.view addSubview:self.island];
     self.window.hitView = self.island;
+    [self setupTimeChip];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandTap:)];
     tap.delegate = self;
     tap.cancelsTouchesInView = NO;
     [self.island addGestureRecognizer:tap];
+}
+
+- (void)setupTimeChip {
+    if (self.timeChip) return;
+    self.timeChip = [[UIView alloc] initWithFrame:CGRectMake(0, 1, 44, 20)];
+    self.timeChip.backgroundColor = [UIColor blackColor];
+    self.timeChip.layer.cornerRadius = 10.0;
+    self.timeChip.clipsToBounds = YES;
+    self.timeChip.userInteractionEnabled = NO;
+    self.timeChip.alpha = 0.0;
+    self.timeLabel = dpLabel([UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+    self.timeLabel.textAlignment = NSTextAlignmentCenter;
+    self.timeLabel.frame = self.timeChip.bounds;
+    self.timeLabel.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.timeChip addSubview:self.timeLabel];
+    [self.island.superview insertSubview:self.timeChip belowSubview:self.island];
+    [self updateClockText];
+}
+
+- (void)updateClockText {
+    NSDate *now = [NSDate date];
+    NSString *s = [NSDateFormatter localizedStringFromDate:now dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
+    if (s.length > 5) {
+        NSRange cr = [s rangeOfString:@":"];
+        if (cr.location != NSNotFound) {
+            NSUInteger start = (cr.location >= 2) ? (cr.location - 2) : 0;
+            if (cr.location == 1) start = 0;
+            NSUInteger len = MIN((NSUInteger)5, s.length - start);
+            s = [s substringWithRange:NSMakeRange(start, len)];
+        }
+    }
+    if (s.length == 0) s = @"--:--";
+    if (![s isEqualToString:self.timeText ?: @""]) {
+        self.timeText = s;
+        if (self.timeLabel) {
+            self.timeLabel.text = s;
+            CGSize sz = [self.timeLabel sizeThatFits:CGSizeMake(180.0, 18.0)];
+            self.timeTextWidth = sz.width;
+        }
+        self.needsRender = YES;
+    }
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
@@ -567,6 +651,37 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         v = [v superview];
     }
     return YES;
+}
+
+// ---------------------------------------------------------------- geometry helpers
+- (BOOL)isNotchStyle {
+    return (self.prefIdleStyle == DPIdleStyleNotch13 || self.prefIdleStyle == DPIdleStyleNotch12);
+}
+
+- (CGFloat)compactActivityWidth {
+    if (self.prefIdleStyle == DPIdleStyleNotch13) return 200.0;
+    if (self.prefIdleStyle == DPIdleStyleNotch12) return 214.0;
+    CGFloat w = self.prefCompactWidth + 64.0;
+    if (w < 190.0) w = 190.0;
+    return w;
+}
+
+- (CGFloat)cornerRadiusForActivity:(DPActivity)activity expanded:(BOOL)expanded {
+    if (expanded) return 28.0;
+    if (activity == DPActivityNone) {
+        if (self.prefIdleStyle == DPIdleStyleNotch13 || self.prefIdleStyle == DPIdleStyleNotch12) return 16.0;
+        return DP_COMPACT_H / 2.0;
+    }
+    return 17.0;
+}
+
+- (CACornerMask)maskedCornersForActivity:(DPActivity)activity expanded:(BOOL)expanded {
+    if (!expanded && [self isNotchStyle]) return kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    return kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
+}
+
+- (BOOL)islandHiddenForActivity:(DPActivity)activity expanded:(BOOL)expanded {
+    return (!expanded && activity == DPActivityNone && self.prefIdleStyle == DPIdleStyleNone);
 }
 
 // ---------------------------------------------------------------- activity resolution
@@ -602,43 +717,64 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (CGRect)frameForActivity:(DPActivity)activity expanded:(BOOL)expanded {
     CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
     if (screenW < 100.0) screenW = 375.0;
-    if (!expanded) {
-        CGFloat w = (activity == DPActivityNone) ? self.prefCompactWidth : MAX(self.prefCompactWidth + 66.0, 178.0);
-        if (w > screenW - 60.0) w = screenW - 60.0;
+    if (expanded) {
+        CGFloat w = screenW - DP_EXPANDED_EAR * 2.0;   // keep left/right ears free for time chip & battery
+        if (w < 220.0) w = screenW - 16.0;
+        CGFloat h = 84.0;
+        switch (activity) {
+            case DPActivityNotification: h = 92.0; break;
+            case DPActivityNone: h = 100.0; break;
+            case DPActivityCharging:
+            case DPActivityLowBattery: h = 74.0; break;
+            default: h = 84.0; break;
+        }
+        return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, h);
+    }
+    if (activity == DPActivityNone) {
+        if (self.prefIdleStyle == DPIdleStyleNotch13) {
+            return CGRectMake((screenW - 162.0) / 2.0, 0.0, 162.0, 32.0);
+        }
+        if (self.prefIdleStyle == DPIdleStyleNotch12) {
+            return CGRectMake((screenW - 204.0) / 2.0, 0.0, 204.0, 33.0);
+        }
+        CGFloat w = self.prefCompactWidth;
         return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, DP_COMPACT_H);
     }
-    CGFloat w = screenW - 16.0;
-    CGFloat h = 96.0;
-    switch (activity) {
-        case DPActivityNotification: h = 100.0; break;
-        case DPActivityNone: h = 118.0; break;
-        case DPActivityCharging:
-        case DPActivityLowBattery: h = 88.0; break;
-        default: h = 96.0; break;
-    }
-    return CGRectMake(8.0, DP_TOP_Y, w, h);
+    CGFloat w = [self compactActivityWidth];
+    if ([self isNotchStyle] && w > 236.0) w = 236.0;
+    if (w > screenW - 60.0) w = screenW - 60.0;
+    CGFloat y = [self isNotchStyle] ? 0.0 : DP_TOP_Y;
+    return CGRectMake((screenW - w) / 2.0, y, w, DP_COMPACT_H);
 }
 
 - (NSString *)signatureForActivity:(DPActivity)activity {
     NSString *m = self.expanded ? @"e" : @"c";
+    NSString *base = @"none";
     switch (activity) {
         case DPActivityNone:
-            if (self.expanded) return @"e-none";
-            return [NSString stringWithFormat:@"c-none-%d-%d", (int)self.prefCompactWidth, (int)self.prefLens];
+            if (self.expanded) base = @"e-none";
+            else base = [NSString stringWithFormat:@"c-none-%d-%d-%d", (int)self.prefCompactWidth, (int)self.prefLens, (int)self.prefIdleStyle];
+            break;
         case DPActivityMusic:
-            return [NSString stringWithFormat:@"%@-music-%lu-%@-%@-%d", m, (unsigned long)self.musicArtHash, self.musicTitle ?: @"", self.musicArtist ?: @"", (int)self.musicPlaying];
+            base = [NSString stringWithFormat:@"%@-music-%lu-%@-%@-%d", m, (unsigned long)self.musicArtHash, self.musicTitle ?: @"", self.musicArtist ?: @"", (int)self.musicPlaying];
+            break;
         case DPActivityTimer:
-            return [NSString stringWithFormat:@"%@-timer-%ld", m, (long)self.timerState];
+            base = [NSString stringWithFormat:@"%@-timer-%ld", m, (long)self.timerState];
+            break;
         case DPActivityCall:
-            return [NSString stringWithFormat:@"%@-call-%d-%d-%d", m, (int)self.activeCallIncoming, (int)self.activeCallConnected, (int)self.activeCallOutgoing];
+            base = [NSString stringWithFormat:@"%@-call-%d-%d-%d", m, (int)self.activeCallIncoming, (int)self.activeCallConnected, (int)self.activeCallOutgoing];
+            break;
         case DPActivityNotification:
-            return [NSString stringWithFormat:@"%@-notif-%@-%@", m, [self.peek objectForKey:@"title"] ?: @"", [self.peek objectForKey:@"section"] ?: @""];
+            base = [NSString stringWithFormat:@"%@-notif-%@-%@", m, [self.peek objectForKey:@"title"] ?: @"", [self.peek objectForKey:@"section"] ?: @""];
+            break;
         case DPActivityCharging:
-            return [NSString stringWithFormat:@"%@-chg", m];
+            base = [NSString stringWithFormat:@"%@-chg", m];
+            break;
         case DPActivityLowBattery:
-            return [NSString stringWithFormat:@"%@-low", m];
+            base = [NSString stringWithFormat:@"%@-low", m];
+            break;
     }
-    return @"none";
+    return [NSString stringWithFormat:@"%@|%d|%d|%@", self.timeText ?: @"", (int)self.prefIdleStyle, (int)self.prefTimeChip, base];
 }
 
 // ---------------------------------------------------------------- render
@@ -667,7 +803,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     DPActivity act = self.expanded ? self.expandedActivity : [self currentActivity];
     NSString *sig = [self signatureForActivity:act];
     BOOL changed = ![self.renderKey isEqualToString:sig];
-    BOOL wasIdle = (self.renderKey == nil) || [self.renderKey hasPrefix:@"c-none"];
+    BOOL wasIdle = (self.renderKey == nil) || [self.renderKey rangeOfString:@"-none"].location != NSNotFound;
+    BOOL hidden = [self islandHiddenForActivity:act expanded:self.expanded];
     CGRect f = [self frameForActivity:act expanded:self.expanded];
 
     if (changed) {
@@ -676,20 +813,34 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         for (UIView *v in self.island.subviews) v.alpha = 0.0;
     }
 
-    BOOL pop = changed && !self.expanded && wasIdle && (act != DPActivityNone);
+    BOOL pop = changed && !self.expanded && wasIdle && (act != DPActivityNone) && !hidden;
     if (pop) self.island.transform = CGAffineTransformMakeScale(0.92, 0.92);
 
+    BOOL chipVisible = (!hidden && self.prefTimeChip);
+    CGFloat chipW = MAX(40.0, self.timeTextWidth + 14.0);
+    CGFloat chipMaxX = f.origin.x - 8.0;
+    if (chipW > chipMaxX - 2.0) chipW = MAX(30.0, chipMaxX - 2.0);
+    CGRect chipFrame = CGRectMake(chipMaxX - chipW, 1.0, chipW, 20.0);
+
     void (^apply)(void) = ^{
-        self.island.frame = f;
-        self.island.layer.cornerRadius = self.expanded ? 32.0 : (DP_COMPACT_H / 2.0);
+        self.island.hidden = hidden;
+        if (!hidden) {
+            self.island.frame = f;
+            self.island.layer.cornerRadius = [self cornerRadiusForActivity:act expanded:self.expanded];
+            self.island.layer.maskedCorners = [self maskedCornersForActivity:act expanded:self.expanded];
+        }
         if (pop) self.island.transform = CGAffineTransformIdentity;
         if (changed) {
             for (UIView *v in self.island.subviews) v.alpha = 1.0;
         }
+        if (self.timeChip) {
+            if (chipVisible) self.timeChip.frame = chipFrame;
+            self.timeChip.alpha = chipVisible ? 1.0 : 0.0;
+        }
     };
 
     if (animated) {
-        [UIView animateWithDuration:0.46 delay:0 usingSpringWithDamping:0.74 initialSpringVelocity:0.55 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
+        [UIView animateWithDuration:0.44 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.5 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
     } else {
         apply();
     }
@@ -747,6 +898,26 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 // ---------------------------------------------------------------- compact builders
 - (void)buildCompactEmptyWidth:(CGFloat)w height:(CGFloat)h {
+    if ([self isNotchStyle]) {
+        CGFloat sw = (self.prefIdleStyle == DPIdleStyleNotch13) ? 54.0 : 62.0;
+        UIView *slot = [[UIView alloc] initWithFrame:CGRectMake((w - sw) / 2.0, 10.0, sw, 6.0)];
+        slot.backgroundColor = [UIColor colorWithWhite:0.09 alpha:1.0];
+        slot.layer.cornerRadius = 3.0;
+        [self.island addSubview:slot];
+
+        UIView *lens = [[UIView alloc] initWithFrame:CGRectMake(w - 36.0, (h - 11.0) / 2.0, 11.0, 11.0)];
+        lens.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.11 alpha:1.0];
+        lens.layer.cornerRadius = 5.5;
+        lens.layer.borderWidth = 1.0;
+        lens.layer.borderColor = [UIColor colorWithWhite:0.16 alpha:1.0].CGColor;
+        [self.island addSubview:lens];
+
+        UIView *glint = [[UIView alloc] initWithFrame:CGRectMake(2.5, 2.5, 3.5, 3.5)];
+        glint.backgroundColor = [UIColor colorWithWhite:0.26 alpha:1.0];
+        glint.layer.cornerRadius = 1.75;
+        [lens addSubview:glint];
+        return;
+    }
     if (!self.prefLens) return;
     UIView *lens = [[UIView alloc] initWithFrame:CGRectMake(w - 24.0, (h - 13.0) / 2.0, 13.0, 13.0)];
     lens.backgroundColor = [UIColor colorWithWhite:0.09 alpha:1.0];
@@ -842,94 +1013,94 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self.island addSubview:l];
 }
 
-// ---------------------------------------------------------------- expanded builders
+// ---------------------------------------------------------------- expanded builders (compact 235pt wide layout)
 - (void)buildExpandedMusicWidth:(CGFloat)w height:(CGFloat)h {
-    CGFloat artSize = 52.0;
-    UIImageView *art = [self iconViewWithImage:self.musicArt frame:CGRectMake(14.0, (h - artSize) / 2.0, artSize, artSize) radius:13.0 fallback:@"♪" fontSize:26.0];
+    CGFloat artSize = 42.0;
+    UIImageView *art = [self iconViewWithImage:self.musicArt frame:CGRectMake(10.0, (h - artSize) / 2.0, artSize, artSize) radius:11.0 fallback:@"♪" fontSize:22.0];
     [self.island addSubview:art];
 
-    UILabel *title = dpLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-    title.frame = CGRectMake(78.0, 21.0, w - 78.0 - 100.0, 21.0);
+    UILabel *title = dpLabel([UIFont systemFontOfSize:14.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(60.0, 14.0, w - 60.0 - 78.0, 19.0);
     title.text = self.musicTitle.length ? self.musicTitle : @"未知歌曲";
     [self.island addSubview:title];
 
-    UILabel *artist = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular], dpGrayText());
-    artist.frame = CGRectMake(78.0, 44.0, w - 78.0 - 100.0, 17.0);
+    UILabel *artist = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular], dpGrayText());
+    artist.frame = CGRectMake(60.0, 34.0, w - 60.0 - 78.0, 15.0);
     artist.text = self.musicArtist.length ? self.musicArtist : @"未知艺术家";
     [self.island addSubview:artist];
 
     UILabel *status = dpLabel([UIFont systemFontOfSize:10.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
-    status.frame = CGRectMake(78.0, 66.0, 120.0, 14.0);
+    status.frame = CGRectMake(60.0, 51.0, 100.0, 13.0);
     status.text = self.musicPlaying ? @"正在播放" : @"已暂停";
     [self.island addSubview:status];
 
-    DPControlButton *play = [DPControlButton glyphButton:(self.musicPlaying ? DPGlyphPause : DPGlyphPlay) background:dpFill() foreground:[UIColor whiteColor] diameter:36.0];
-    play.center = CGPointMake(w - 72.0, h / 2.0);
+    DPControlButton *play = [DPControlButton glyphButton:(self.musicPlaying ? DPGlyphPause : DPGlyphPlay) background:dpFill() foreground:[UIColor whiteColor] diameter:30.0];
+    play.center = CGPointMake(w - 56.0, h / 2.0);
     [play addTarget:self action:@selector(mediaPlayPause) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:play];
 
-    DPControlButton *next = [DPControlButton glyphButton:DPGlyphNext background:dpFill() foreground:[UIColor whiteColor] diameter:36.0];
-    next.center = CGPointMake(w - 30.0, h / 2.0);
+    DPControlButton *next = [DPControlButton glyphButton:DPGlyphNext background:dpFill() foreground:[UIColor whiteColor] diameter:30.0];
+    next.center = CGPointMake(w - 22.0, h / 2.0);
     [next addTarget:self action:@selector(mediaNext) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:next];
 }
 
 - (void)buildExpandedTimerWidth:(CGFloat)w height:(CGFloat)h {
     if (self.timerState == 2) {
-        UILabel *title = dpLabel([UIFont systemFontOfSize:22.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-        title.frame = CGRectMake(18.0, 20.0, 170.0, 28.0);
+        UILabel *title = dpLabel([UIFont systemFontOfSize:18.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+        title.frame = CGRectMake(12.0, 16.0, 100.0, 24.0);
         title.text = @"计时结束";
         [self.island addSubview:title];
 
-        UILabel *sub = dpLabel([UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium], dpOrange());
-        sub.frame = CGRectMake(18.0, 52.0, 170.0, 18.0);
+        UILabel *sub = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium], dpOrange());
+        sub.frame = CGRectMake(12.0, 42.0, 100.0, 16.0);
         sub.text = @"时间到";
         [self.island addSubview:sub];
 
-        DPControlButton *again = [DPControlButton textButton:@"再来一次" background:dpFill() foreground:dpOrange() size:CGSizeMake(72.0, 32.0) fontSize:13.0];
-        again.center = CGPointMake(w - 112.0, h / 2.0);
+        DPControlButton *again = [DPControlButton textButton:@"再来一次" background:dpFill() foreground:dpOrange() size:CGSizeMake(64.0, 30.0) fontSize:12.0];
+        again.center = CGPointMake(w - 102.0, h / 2.0);
         [again addTarget:self action:@selector(timerRestart) forControlEvents:UIControlEventTouchUpInside];
         [self.island addSubview:again];
 
-        DPControlButton *close = [DPControlButton textButton:@"关闭" background:dpFill() foreground:[UIColor whiteColor] size:CGSizeMake(56.0, 32.0) fontSize:13.0];
-        close.center = CGPointMake(w - 38.0, h / 2.0);
+        DPControlButton *close = [DPControlButton textButton:@"关闭" background:dpFill() foreground:[UIColor whiteColor] size:CGSizeMake(48.0, 30.0) fontSize:12.0];
+        close.center = CGPointMake(w - 30.0, h / 2.0);
         [close addTarget:self action:@selector(timerCancel) forControlEvents:UIControlEventTouchUpInside];
         [self.island addSubview:close];
         return;
     }
 
-    UILabel *t = dpLabel(dpMono(34.0, UIFontWeightSemibold), [UIColor whiteColor]);
-    t.frame = CGRectMake(18.0, 18.0, 190.0, 40.0);
+    UILabel *t = dpLabel(dpMono(30.0, UIFontWeightSemibold), [UIColor whiteColor]);
+    t.frame = CGRectMake(12.0, 10.0, 140.0, 38.0);
     t.text = [self timerString];
     [self.island addSubview:t];
     self.tickLabel = t;
 
-    UILabel *sub = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium], dpOrange());
-    sub.frame = CGRectMake(18.0, 60.0, 170.0, 17.0);
+    UILabel *sub = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium], dpOrange());
+    sub.frame = CGRectMake(12.0, 50.0, 100.0, 16.0);
     sub.text = @"计时中";
     [self.island addSubview:sub];
 
-    DPControlButton *add = [DPControlButton textButton:@"+1 分" background:dpFill() foreground:dpOrange() size:CGSizeMake(62.0, 32.0) fontSize:13.0];
-    add.center = CGPointMake(w - 108.0, h / 2.0);
+    DPControlButton *add = [DPControlButton textButton:@"+1分" background:dpFill() foreground:dpOrange() size:CGSizeMake(46.0, 30.0) fontSize:12.0];
+    add.center = CGPointMake(w - 88.0, h / 2.0);
     [add addTarget:self action:@selector(timerAddMinute) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:add];
 
-    DPControlButton *stop = [DPControlButton textButton:@"结束" background:[UIColor colorWithRed:0.24 green:0.12 blue:0.12 alpha:1.0] foreground:dpRed() size:CGSizeMake(56.0, 32.0) fontSize:13.0];
-    stop.center = CGPointMake(w - 38.0, h / 2.0);
+    DPControlButton *stop = [DPControlButton textButton:@"结束" background:[UIColor colorWithRed:0.24 green:0.12 blue:0.12 alpha:1.0] foreground:dpRed() size:CGSizeMake(44.0, 30.0) fontSize:12.0];
+    stop.center = CGPointMake(w - 28.0, h / 2.0);
     [stop addTarget:self action:@selector(timerCancel) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:stop];
 }
 
 - (void)buildExpandedCallWidth:(CGFloat)w height:(CGFloat)h {
-    UILabel *title = dpLabel([UIFont systemFontOfSize:19.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-    title.frame = CGRectMake(18.0, 20.0, w - 160.0, 25.0);
+    UILabel *title = dpLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(14.0, 14.0, w - 130.0, 22.0);
     title.text = self.activeCallConnected ? @"通话中" : (self.activeCallIncoming ? @"来电" : @"正在呼叫");
     [self.island addSubview:title];
 
-    UILabel *sub = dpLabel([UIFont systemFontOfSize:14.0 weight:UIFontWeightMedium], dpGrayText());
-    sub.frame = CGRectMake(18.0, 50.0, w - 160.0, 20.0);
+    UILabel *sub = dpLabel([UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium], dpGrayText());
+    sub.frame = CGRectMake(14.0, 40.0, w - 120.0, 18.0);
     if (self.activeCallConnected) {
-        sub.font = dpMono(16.0, UIFontWeightMedium);
+        sub.font = dpMono(15.0, UIFontWeightMedium);
         sub.text = [self callElapsedString];
         self.tickLabel = sub;
     } else if (self.activeCallIncoming) {
@@ -940,18 +1111,18 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self.island addSubview:sub];
 
     if (self.activeCallIncoming && !self.activeCallConnected) {
-        DPControlButton *decline = [DPControlButton textButton:@"拒绝" background:[UIColor colorWithRed:0.25 green:0.12 blue:0.12 alpha:1.0] foreground:dpRed() size:CGSizeMake(56.0, 32.0) fontSize:13.0];
-        decline.center = CGPointMake(w - 106.0, h / 2.0);
+        DPControlButton *decline = [DPControlButton textButton:@"拒绝" background:[UIColor colorWithRed:0.25 green:0.12 blue:0.12 alpha:1.0] foreground:dpRed() size:CGSizeMake(48.0, 30.0) fontSize:12.0];
+        decline.center = CGPointMake(w - 88.0, h / 2.0);
         [decline addTarget:self action:@selector(declineCall) forControlEvents:UIControlEventTouchUpInside];
         [self.island addSubview:decline];
 
-        DPControlButton *answer = [DPControlButton textButton:@"接听" background:[UIColor colorWithRed:0.11 green:0.26 blue:0.16 alpha:1.0] foreground:dpGreen() size:CGSizeMake(56.0, 32.0) fontSize:13.0];
-        answer.center = CGPointMake(w - 38.0, h / 2.0);
+        DPControlButton *answer = [DPControlButton textButton:@"接听" background:[UIColor colorWithRed:0.11 green:0.26 blue:0.16 alpha:1.0] foreground:dpGreen() size:CGSizeMake(48.0, 30.0) fontSize:12.0];
+        answer.center = CGPointMake(w - 28.0, h / 2.0);
         [answer addTarget:self action:@selector(answerCall) forControlEvents:UIControlEventTouchUpInside];
         [self.island addSubview:answer];
     } else {
-        DPControlButton *end = [DPControlButton textButton:@"挂断" background:[UIColor colorWithRed:0.25 green:0.12 blue:0.12 alpha:1.0] foreground:dpRed() size:CGSizeMake(60.0, 32.0) fontSize:13.0];
-        end.center = CGPointMake(w - 42.0, h / 2.0);
+        DPControlButton *end = [DPControlButton textButton:@"挂断" background:[UIColor colorWithRed:0.25 green:0.12 blue:0.12 alpha:1.0] foreground:dpRed() size:CGSizeMake(54.0, 30.0) fontSize:12.0];
+        end.center = CGPointMake(w - 34.0, h / 2.0);
         [end addTarget:self action:@selector(endCall) forControlEvents:UIControlEventTouchUpInside];
         [self.island addSubview:end];
     }
@@ -959,7 +1130,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 - (void)buildExpandedBatteryCharging:(BOOL)charging width:(CGFloat)w height:(CGFloat)h {
     UIColor *tint = charging ? dpGreen() : dpRed();
-    DPBatteryView *bv = [[DPBatteryView alloc] initWithFrame:CGRectMake(18.0, (h - 24.0) / 2.0, 44.0, 24.0)];
+    DPBatteryView *bv = [[DPBatteryView alloc] initWithFrame:CGRectMake(14.0, (h - 22.0) / 2.0, 40.0, 22.0)];
     bv.backgroundColor = [UIColor clearColor];
     bv.tint = tint;
     bv.level = self.batteryLevel;
@@ -968,14 +1139,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.battView = bv;
 
     int pct = (int)roundf((self.batteryLevel < 0 ? 0.0f : self.batteryLevel) * 100.0f);
-    UILabel *big = dpLabel(dpMono(30.0, UIFontWeightBold), tint);
-    big.frame = CGRectMake(74.0, 16.0, 120.0, 36.0);
+    UILabel *big = dpLabel(dpMono(28.0, UIFontWeightBold), tint);
+    big.frame = CGRectMake(62.0, 10.0, 100.0, 34.0);
     big.text = [NSString stringWithFormat:@"%d%%", pct];
     [self.island addSubview:big];
     self.tickLabel = big;
 
-    UILabel *sub = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium], dpGrayText());
-    sub.frame = CGRectMake(74.0, 54.0, w - 90.0, 17.0);
+    UILabel *sub = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], dpGrayText());
+    sub.frame = CGRectMake(62.0, 44.0, w - 72.0, 16.0);
     sub.text = charging ? @"正在充电" : @"电量不足，请及时充电";
     [self.island addSubview:sub];
 }
@@ -985,58 +1156,60 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     NSString *titleText = [self.peek objectForKey:@"title"];
     NSString *message = [self.peek objectForKey:@"message"];
     UIImage *icon = [self appIconForBundleID:section];
-    UIImageView *iv = [self iconViewWithImage:icon frame:CGRectMake(14.0, 24.0, 46.0, 46.0) radius:11.0 fallback:titleText fontSize:22.0];
+    UIImageView *iv = [self iconViewWithImage:icon frame:CGRectMake(10.0, 26.0, 40.0, 40.0) radius:10.0 fallback:titleText fontSize:19.0];
     [self.island addSubview:iv];
 
-    UILabel *now = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
+    UILabel *now = dpLabel([UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
     now.textAlignment = NSTextAlignmentRight;
     now.text = @"现在";
-    now.frame = CGRectMake(w - 62.0, 20.0, 46.0, 16.0);
+    now.frame = CGRectMake(w - 52.0, 15.0, 42.0, 14.0);
     [self.island addSubview:now];
 
-    UILabel *title = dpLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-    title.frame = CGRectMake(72.0, 18.0, w - 72.0 - 70.0, 20.0);
+    UILabel *title = dpLabel([UIFont systemFontOfSize:14.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(58.0, 14.0, w - 58.0 - 46.0, 19.0);
     title.text = titleText;
     [self.island addSubview:title];
 
-    UILabel *msg = dpLabel([UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular], [UIColor colorWithRed:0.78 green:0.78 blue:0.80 alpha:1.0]);
+    UILabel *msg = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular], [UIColor colorWithRed:0.78 green:0.78 blue:0.80 alpha:1.0]);
     msg.numberOfLines = 2;
     msg.lineBreakMode = NSLineBreakByTruncatingTail;
-    msg.frame = CGRectMake(72.0, 40.0, w - 72.0 - 16.0, 36.0);
+    msg.frame = CGRectMake(58.0, 34.0, w - 58.0 - 10.0, 34.0);
     msg.text = message.length ? message : @" ";
     [self.island addSubview:msg];
 
-    UILabel *app = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
-    app.frame = CGRectMake(72.0, 78.0, w - 90.0, 14.0);
+    UILabel *app = dpLabel([UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
+    app.frame = CGRectMake(58.0, 70.0, 150.0, 13.0);
     app.text = [self appNameForBundleID:section];
     [self.island addSubview:app];
 }
 
 - (void)buildExpandedHubWidth:(CGFloat)w height:(CGFloat)h {
-    UILabel *title = dpLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-    title.frame = CGRectMake(18.0, 14.0, 160.0, 22.0);
+    UILabel *title = dpLabel([UIFont systemFontOfSize:16.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(14.0, 10.0, 140.0, 20.0);
     title.text = @"灵动半岛";
     [self.island addSubview:title];
 
-    UILabel *hint = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.48 alpha:1.0]);
+    UILabel *hint = dpLabel([UIFont systemFontOfSize:10.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.48 alpha:1.0]);
     hint.textAlignment = NSTextAlignmentRight;
-    hint.frame = CGRectMake(w - 190.0, 17.0, 174.0, 16.0);
+    hint.frame = CGRectMake(w - 140.0, 12.0, 128.0, 14.0);
     hint.text = @"点按空白处收起";
     [self.island addSubview:hint];
 
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     [df setDateFormat:@"M月d日 EEEE"];
-    UILabel *date = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium], dpGrayText());
-    date.frame = CGRectMake(18.0, 38.0, w - 36.0, 17.0);
+    UILabel *date = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], dpGrayText());
+    date.frame = CGRectMake(14.0, 32.0, w - 28.0, 16.0);
     date.text = [NSString stringWithFormat:@"%@ · 点下方开始计时", [df stringFromDate:[NSDate date]]];
     [self.island addSubview:date];
 
-    NSArray *titles = @[@"1 分钟", @"3 分钟", @"5 分钟", @"10 分钟", @"15 分钟"];
+    NSArray *titles = @[@"1分", @"3分", @"5分", @"10分", @"15分"];
     NSArray *minutes = @[@1.0, @3.0, @5.0, @10.0, @15.0];
-    CGFloat btnW = 58.0, gap = 6.0, startX = 18.0, y = 68.0;
+    CGFloat startX = 10.0, gap = 4.0;
+    CGFloat btnW = (w - startX * 2.0 - gap * 4.0) / 5.0;
+    CGFloat y = 56.0;
     for (NSUInteger i = 0; i < titles.count; i++) {
-        DPControlButton *b = [DPControlButton textButton:titles[i] background:dpFill() foreground:dpOrange() size:CGSizeMake(btnW, 32.0) fontSize:12.0];
-        b.frame = CGRectMake(startX + (CGFloat)i * (btnW + gap), y, btnW, 32.0);
+        DPControlButton *b = [DPControlButton textButton:titles[i] background:dpFill() foreground:dpOrange() size:CGSizeMake(btnW, 30.0) fontSize:11.0];
+        b.frame = CGRectMake(startX + (CGFloat)i * (btnW + gap), y, btnW, 30.0);
         b.tag = (NSInteger)i;
         objc_setAssociatedObject(b, "dpMinutes", minutes[i], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [b addTarget:self action:@selector(openTimerPreset:) forControlEvents:UIControlEventTouchUpInside];
@@ -1418,7 +1591,10 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // ---------------------------------------------------------------- ticker
 - (void)onTick {
     self.tickCount++;
-    if ((self.tickCount % 8) == 0) {
+    if ((self.tickCount % 4) == 0) {
+        [self updateClockText];
+    }
+    if ((self.tickCount % 12) == 0) {
         [self loadPrefs];
     }
     if (self.prefEnabled) {
