@@ -297,16 +297,19 @@ typedef NS_ENUM(NSInteger, DPButtonKind) {
 @end
 
 // ---------------------------------------------------------------- passthrough window
+@class DIIsland;
+@interface DIIsland (DPHitTesting)
+- (BOOL)isInteractiveAtPoint:(CGPoint)point;
+@end
+
 @interface DPWindow : UIWindow
-@property (nonatomic, weak) UIView *hitView;
+@property (nonatomic, weak) DIIsland *owner;
 @end
 
 @implementation DPWindow
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hv = self.hitView;
-    if (!hv || hv.hidden) return nil;
-    CGPoint p = [self convertPoint:point toView:hv];
-    if (![hv pointInside:p withEvent:event]) return nil;
+    DIIsland *o = self.owner;
+    if (!o || ![o isInteractiveAtPoint:point]) return nil;
     return [super hitTest:point withEvent:event];
 }
 @end
@@ -325,6 +328,8 @@ static NSString *dpMRKeyTitle = nil;
 static NSString *dpMRKeyArtist = nil;
 static NSString *dpMRKeyArtwork = nil;
 static NSString *dpMRKeyRate = nil;
+static NSString *dpMRKeyBundleID = nil;
+static NSString *dpMRKeyBundleID2 = nil;
 
 static NSString *dpMRString(void *handle, const char *symbol) {
     CFStringRef *p = handle ? (CFStringRef *)dlsym(handle, symbol) : NULL;
@@ -346,6 +351,8 @@ static void dpLoadMediaRemote(void) {
     dpMRKeyArtist = dpMRString(h, "kMRMediaRemoteNowPlayingInfoArtist");
     dpMRKeyArtwork = dpMRString(h, "kMRMediaRemoteNowPlayingInfoArtworkData");
     dpMRKeyRate = dpMRString(h, "kMRMediaRemoteNowPlayingInfoPlaybackRate");
+    dpMRKeyBundleID = dpMRString(h, "kMRMediaRemoteNowPlayingInfoBundleIdentifier");
+    dpMRKeyBundleID2 = dpMRString(h, "kMRMediaRemoteNowPlayingApplicationBundleIdentifier");
 }
 
 static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
@@ -379,6 +386,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, copy) NSString *timeText;
 @property (nonatomic, assign) CGFloat timeTextWidth;
 
+// multi-activity (up to 3: center capsule + right dot + left dot) & hidden state
+@property (nonatomic, assign) BOOL activityHidden;
+@property (nonatomic, assign) NSInteger splitCount;
+@property (nonatomic, strong) UIView *dotLeft;
+@property (nonatomic, strong) UIView *dotRight;
+@property (nonatomic, assign) DPActivity dotLeftKind;
+@property (nonatomic, assign) DPActivity dotRightKind;
+
 // prefs
 @property (nonatomic, assign) BOOL prefEnabled;
 @property (nonatomic, assign) BOOL prefLens;
@@ -399,6 +414,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, strong) UIImage *musicArt;
 @property (nonatomic, assign) NSUInteger musicArtHash;
 @property (nonatomic, assign) BOOL musicPlaying;
+@property (nonatomic, copy) NSString *musicBundleID;
 
 // timer
 @property (nonatomic, assign) NSInteger timerState; // 0 none, 1 running, 2 finished
@@ -425,6 +441,20 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)setupAll;
 - (void)setupWindow;
 - (void)setupTimeChip;
+- (void)setupDots;
+- (NSArray *)activeActivities;
+- (BOOL)isInteractiveAtPoint:(CGPoint)point;
+- (UIView *)dotContentViewForActivity:(DPActivity)activity;
+- (void)configureDot:(UIView *)dot activity:(DPActivity)activity frame:(CGRect)frame;
+- (void)onIslandLongPress:(UILongPressGestureRecognizer *)recognizer;
+- (void)onIslandSwipeLeft:(UISwipeGestureRecognizer *)recognizer;
+- (void)onIslandSwipeRight:(UISwipeGestureRecognizer *)recognizer;
+- (void)onIslandSwipeUp:(UISwipeGestureRecognizer *)recognizer;
+- (void)onDotTap:(UITapGestureRecognizer *)recognizer;
+- (void)onDotPan:(UIPanGestureRecognizer *)recognizer;
+- (void)openAppForActivity:(DPActivity)activity;
+- (void)openBundleID:(NSString *)bundleID;
+- (DPActivity)primaryAvailableActivity;
 - (void)setupMedia;
 - (void)setupBattery;
 - (void)setupCalls;
@@ -594,13 +624,68 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.island.clipsToBounds = YES;
     self.island.userInteractionEnabled = YES;
     [root.view addSubview:self.island];
-    self.window.hitView = self.island;
+    self.window.owner = self;
     [self setupTimeChip];
+    [self setupDots];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandTap:)];
     tap.delegate = self;
     tap.cancelsTouchesInView = NO;
     [self.island addGestureRecognizer:tap];
+
+    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandLongPress:)];
+    press.minimumPressDuration = 0.35;
+    press.allowableMovement = 14.0;
+    press.delegate = self;
+    press.cancelsTouchesInView = NO;
+    [self.island addGestureRecognizer:press];
+    [tap requireGestureRecognizerToFail:press];
+
+    UISwipeGestureRecognizer *swUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandSwipeUp:)];
+    swUp.direction = UISwipeGestureRecognizerDirectionUp;
+    swUp.delegate = self;
+    swUp.cancelsTouchesInView = NO;
+    [self.island addGestureRecognizer:swUp];
+
+    UISwipeGestureRecognizer *swLeft = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandSwipeLeft:)];
+    swLeft.direction = UISwipeGestureRecognizerDirectionLeft;
+    swLeft.delegate = self;
+    swLeft.cancelsTouchesInView = NO;
+    [self.island addGestureRecognizer:swLeft];
+
+    UISwipeGestureRecognizer *swRight = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandSwipeRight:)];
+    swRight.direction = UISwipeGestureRecognizerDirectionRight;
+    swRight.delegate = self;
+    swRight.cancelsTouchesInView = NO;
+    [self.island addGestureRecognizer:swRight];
+}
+
+- (void)setupDots {
+    if (self.dotRight) return;
+    self.dotRight = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
+    self.dotRight.hidden = YES;
+    self.dotRight.userInteractionEnabled = YES;
+    [self.island.superview addSubview:self.dotRight];
+
+    self.dotLeft = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 30, 30)];
+    self.dotLeft.hidden = YES;
+    self.dotLeft.userInteractionEnabled = YES;
+    [self.island.superview addSubview:self.dotLeft];
+
+    for (UIView *dot in @[self.dotRight, self.dotLeft]) {
+        UITapGestureRecognizer *t = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onDotTap:)];
+        [dot addGestureRecognizer:t];
+        UIPanGestureRecognizer *p = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onDotPan:)];
+        [dot addGestureRecognizer:p];
+    }
+}
+
+- (BOOL)isInteractiveAtPoint:(CGPoint)point {
+    if (!self.window || self.window.hidden) return NO;
+    if (!self.island.hidden && CGRectContainsPoint(self.island.frame, point)) return YES;
+    if (self.dotRight && !self.dotRight.hidden && CGRectContainsPoint(self.dotRight.frame, point)) return YES;
+    if (self.dotLeft && !self.dotLeft.hidden && CGRectContainsPoint(self.dotLeft.frame, point)) return YES;
+    return NO;
 }
 
 - (void)setupTimeChip {
@@ -701,17 +786,30 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     return (self.batteryLevel <= 0.20f);
 }
 
+- (NSArray *)activeActivities {
+    NSMutableArray *arr = [NSMutableArray arrayWithCapacity:4];
+    if (!self.prefEnabled) return arr;
+    if (self.prefCall && [self callActive]) [arr addObject:@(DPActivityCall)];
+    if (self.prefTimer && self.timerState != 0) [arr addObject:@(DPActivityTimer)];
+    if (self.prefMusic && self.musicPlaying && self.musicTitle.length > 0) [arr addObject:@(DPActivityMusic)];
+    if (self.prefBattery) {
+        if (self.charging) [arr addObject:@(DPActivityCharging)];
+        else if ([self lowBattery]) [arr addObject:@(DPActivityLowBattery)];
+    }
+    return arr;
+}
+
+- (DPActivity)primaryAvailableActivity {
+    NSArray *acts = [self activeActivities];
+    if (acts.count == 0) return DPActivityNone;
+    return (DPActivity)[acts[0] integerValue];
+}
+
 - (DPActivity)currentActivity {
     if (!self.prefEnabled) return DPActivityNone;
     if (self.prefNotif && self.peek) return DPActivityNotification;
-    if (self.prefCall && [self callActive]) return DPActivityCall;
-    if (self.prefTimer && self.timerState != 0) return DPActivityTimer;
-    if (self.prefMusic && [self musicAvailable]) return DPActivityMusic;
-    if (self.prefBattery) {
-        if (self.charging) return DPActivityCharging;
-        if ([self lowBattery]) return DPActivityLowBattery;
-    }
-    return DPActivityNone;
+    if (self.activityHidden) return DPActivityNone;
+    return [self primaryAvailableActivity];
 }
 
 - (CGRect)frameForActivity:(DPActivity)activity expanded:(BOOL)expanded {
@@ -742,6 +840,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     }
     CGFloat w = [self compactActivityWidth];
     if ([self isNotchStyle] && w > 236.0) w = 236.0;
+    NSInteger avail = MAX(0, (NSInteger)[self activeActivities].count - 1);
+    NSInteger dots = MIN(self.splitCount, MIN(2, avail));
+    if (dots > 0) {
+        CGFloat budget = (screenW - DP_EXPANDED_EAR * 2.0) - (CGFloat)dots * 34.0; // 30pt dot + 4pt gap each
+        if (w > budget) w = budget;
+        if (w < 140.0) w = 140.0;
+    }
     if (w > screenW - 60.0) w = screenW - 60.0;
     CGFloat y = [self isNotchStyle] ? 0.0 : DP_TOP_Y;
     return CGRectMake((screenW - w) / 2.0, y, w, DP_COMPACT_H);
@@ -774,7 +879,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
             base = [NSString stringWithFormat:@"%@-low", m];
             break;
     }
-    return [NSString stringWithFormat:@"%@|%d|%d|%@", self.timeText ?: @"", (int)self.prefIdleStyle, (int)self.prefTimeChip, base];
+    return [NSString stringWithFormat:@"%@|%d|%d|%d|%ld|%ld|%ld|%@", self.timeText ?: @"", (int)self.prefIdleStyle, (int)self.prefTimeChip, (int)self.activityHidden, (long)self.splitCount, (long)self.dotRightKind, (long)self.dotLeftKind, base];
 }
 
 // ---------------------------------------------------------------- render
@@ -800,6 +905,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         }
     }
 
+    NSArray *acts = [self activeActivities];
+    NSInteger avail = MAX(0, (NSInteger)acts.count - 1);
+    NSInteger effSplit = MIN(self.splitCount, MIN(2, avail));
+    if (effSplit != self.splitCount) self.splitCount = effSplit;
+    self.dotRightKind = (effSplit >= 1) ? (DPActivity)[acts[1] integerValue] : DPActivityNone;
+    self.dotLeftKind = (effSplit >= 2) ? (DPActivity)[acts[2] integerValue] : DPActivityNone;
+
     DPActivity act = self.expanded ? self.expandedActivity : [self currentActivity];
     NSString *sig = [self signatureForActivity:act];
     BOOL changed = ![self.renderKey isEqualToString:sig];
@@ -816,9 +928,31 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL pop = changed && !self.expanded && wasIdle && (act != DPActivityNone) && !hidden;
     if (pop) self.island.transform = CGAffineTransformMakeScale(0.92, 0.92);
 
+    // side dots: right = 2nd activity, left = 3rd activity
+    BOOL showDots = (!hidden && !self.expanded && act != DPActivityNone && act != DPActivityNotification);
+    CGRect rDotFrame = CGRectMake(CGRectGetMaxX(f) + 4.0, f.origin.y + (f.size.height - 30.0) / 2.0, 30.0, 30.0);
+    CGRect lDotFrame = CGRectMake(f.origin.x - 34.0, f.origin.y + (f.size.height - 30.0) / 2.0, 30.0, 30.0);
+    BOOL showR = showDots && (self.dotRightKind != DPActivityNone);
+    BOOL showL = showDots && (self.dotLeftKind != DPActivityNone);
+    if (showR) {
+        [self configureDot:self.dotRight activity:self.dotRightKind frame:rDotFrame];
+        self.dotRight.hidden = NO;
+        self.dotRight.alpha = 0.0;
+        self.dotRight.transform = CGAffineTransformMakeScale(0.4, 0.4);
+    }
+    if (showL) {
+        [self configureDot:self.dotLeft activity:self.dotLeftKind frame:lDotFrame];
+        self.dotLeft.hidden = NO;
+        self.dotLeft.alpha = 0.0;
+        self.dotLeft.transform = CGAffineTransformMakeScale(0.4, 0.4);
+    }
+
+    // status-bar time chip: sits left of the left-most island element, slides left as the island widens
     BOOL chipVisible = (!hidden && self.prefTimeChip);
+    CGFloat chipAnchorX = showL ? lDotFrame.origin.x : f.origin.x;
+    CGFloat chipMaxX = chipAnchorX - 8.0;
+    if (chipMaxX < 34.0) chipMaxX = 34.0;
     CGFloat chipW = MAX(40.0, self.timeTextWidth + 14.0);
-    CGFloat chipMaxX = f.origin.x - 8.0;
     if (chipW > chipMaxX - 2.0) chipW = MAX(30.0, chipMaxX - 2.0);
     CGRect chipFrame = CGRectMake(chipMaxX - chipW, 1.0, chipW, 20.0);
 
@@ -832,6 +966,20 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         if (pop) self.island.transform = CGAffineTransformIdentity;
         if (changed) {
             for (UIView *v in self.island.subviews) v.alpha = 1.0;
+        }
+        if (showR) {
+            self.dotRight.frame = rDotFrame;
+            self.dotRight.alpha = 1.0;
+            self.dotRight.transform = CGAffineTransformIdentity;
+        } else if (self.dotRight && !self.dotRight.hidden) {
+            self.dotRight.hidden = YES;
+        }
+        if (showL) {
+            self.dotLeft.frame = lDotFrame;
+            self.dotLeft.alpha = 1.0;
+            self.dotLeft.transform = CGAffineTransformIdentity;
+        } else if (self.dotLeft && !self.dotLeft.hidden) {
+            self.dotLeft.hidden = YES;
         }
         if (self.timeChip) {
             if (chipVisible) self.timeChip.frame = chipFrame;
@@ -1218,18 +1366,237 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 // ---------------------------------------------------------------- interactions
+// 轻点：有活动 → 打开对应 App；空闲 → 展开快速面板；已展开 / 已隐藏 → 收起或恢复
 - (void)onIslandTap:(UITapGestureRecognizer *)recognizer {
+    if (!self.prefEnabled) return;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (self.expanded) {
+        self.expanded = NO;
+        self.expandedActivity = DPActivityNone;
+        self.expandTime = now;
+        [self renderAnimated:YES];
+        return;
+    }
+    if (self.activityHidden) {
+        self.activityHidden = NO;
+        self.expandTime = now;
+        self.needsRender = YES;
+        [self renderAnimated:YES];
+        return;
+    }
+    DPActivity cur = [self currentActivity];
+    if (cur != DPActivityNone) {
+        self.expandTime = now;
+        [self openAppForActivity:cur];
+    } else {
+        self.expanded = YES;
+        self.expandedActivity = DPActivityNone;
+        self.expandTime = now;
+        [self renderAnimated:YES];
+    }
+}
+
+// 长按：展开活动详情
+- (void)onIslandLongPress:(UILongPressGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateBegan) return;
+    if (!self.prefEnabled) return;
+    self.activityHidden = NO;
+    if (!self.expanded) {
+        DPActivity prim = [self currentActivity];
+        if (prim == DPActivityNone) prim = [self primaryAvailableActivity];
+        self.expanded = YES;
+        self.expandedActivity = prim;
+    }
+    self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+    [self renderAnimated:YES];
+}
+
+// 向上滑动：收起已展开的详情
+- (void)onIslandSwipeUp:(UISwipeGestureRecognizer *)recognizer {
     if (!self.prefEnabled) return;
     if (self.expanded) {
         self.expanded = NO;
         self.expandedActivity = DPActivityNone;
-    } else {
-        DPActivity cur = [self currentActivity];
-        self.expanded = YES;
-        self.expandedActivity = cur;
+        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+        [self renderAnimated:YES];
     }
+}
+
+// 从右向左滑：隐藏后恢复显示；未隐藏且还有可拆出的活动时，向外滑出下一个圆点
+- (void)onIslandSwipeLeft:(UISwipeGestureRecognizer *)recognizer {
+    if (!self.prefEnabled || self.expanded) return;
+    if (self.activityHidden) {
+        self.activityHidden = NO;
+        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+        [self renderAnimated:YES];
+        return;
+    }
+    DPActivity cur = [self currentActivity];
+    if (cur == DPActivityNone) return;
+    NSInteger avail = MAX(0, (NSInteger)[self activeActivities].count - 1);
+    NSInteger maxSplit = MIN(2, avail);
+    if (self.splitCount < maxSplit) {
+        self.splitCount++;
+        [self renderAnimated:YES];
+        return;
+    }
+    self.activityHidden = YES;
+    self.splitCount = 0;
+    [self renderAnimated:YES];
+}
+
+// 从左向右滑：未拆分时先向外滑出右侧圆点；否则视为从左侧向内滑，暂时隐藏活动
+- (void)onIslandSwipeRight:(UISwipeGestureRecognizer *)recognizer {
+    if (!self.prefEnabled || self.expanded) return;
+    if (self.activityHidden) return;
+    DPActivity cur = [self currentActivity];
+    if (cur == DPActivityNone) return;
+    NSInteger avail = MAX(0, (NSInteger)[self activeActivities].count - 1);
+    NSInteger maxSplit = MIN(2, avail);
+    if (self.splitCount == 0 && maxSplit >= 1) {
+        self.splitCount = 1;
+        [self renderAnimated:YES];
+        return;
+    }
+    self.activityHidden = YES;
+    self.splitCount = 0;
+    [self renderAnimated:YES];
+}
+
+// 轻点圆点：展开该活动详情
+- (void)onDotTap:(UITapGestureRecognizer *)recognizer {
+    if (!self.prefEnabled) return;
+    NSNumber *kindNum = objc_getAssociatedObject(recognizer.view, "dpDotKind");
+    DPActivity kind = kindNum ? (DPActivity)[kindNum integerValue] : DPActivityNone;
+    if (kind == DPActivityNone) return;
+    self.activityHidden = NO;
+    self.expanded = YES;
+    self.expandedActivity = kind;
     self.expandTime = [NSDate timeIntervalSinceReferenceDate];
     [self renderAnimated:YES];
+}
+
+// 拖动圆点：拖到胶囊上（或胶囊附近）即收回胶囊
+- (void)onDotPan:(UIPanGestureRecognizer *)recognizer {
+    UIView *dot = recognizer.view;
+    if (!self.prefEnabled) return;
+    CGPoint tr = [recognizer translationInView:dot.superview];
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        dot.transform = CGAffineTransformIdentity;
+    } else if (recognizer.state == UIGestureRecognizerStateChanged) {
+        dot.transform = CGAffineTransformMakeTranslation(tr.x, tr.y);
+    } else if (recognizer.state == UIGestureRecognizerStateEnded || recognizer.state == UIGestureRecognizerStateCancelled) {
+        CGPoint moved = CGPointMake(dot.center.x + tr.x, dot.center.y + tr.y);
+        CGRect hit = CGRectInset(self.island.frame, -12.0, -12.0);
+        if (CGRectContainsPoint(hit, moved) && self.splitCount > 0) {
+            self.splitCount--;
+            self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+        }
+        dot.transform = CGAffineTransformIdentity;
+        self.needsRender = YES;
+        [self renderAnimated:YES];
+    }
+}
+
+- (UIView *)dotContentViewForActivity:(DPActivity)activity {
+    switch (activity) {
+        case DPActivityMusic: {
+            DPGlyphView *g = [[DPGlyphView alloc] initWithFrame:CGRectMake(0, 0, 16.0, 16.0)];
+            g.glyph = DPGlyphPlay;
+            g.tint = [UIColor whiteColor];
+            g.backgroundColor = [UIColor clearColor];
+            return g;
+        }
+        case DPActivityTimer: {
+            UILabel *l = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightBold], dpOrange());
+            l.text = @"计";
+            l.textAlignment = NSTextAlignmentCenter;
+            l.frame = CGRectMake(0, 0, 16.0, 16.0);
+            return l;
+        }
+        case DPActivityCall: {
+            UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12.0, 12.0)];
+            v.backgroundColor = dpGreen();
+            v.layer.cornerRadius = 6.0;
+            return v;
+        }
+        case DPActivityCharging:
+        case DPActivityLowBattery: {
+            DPBatteryView *b = [[DPBatteryView alloc] initWithFrame:CGRectMake(0, 0, 18.0, 10.0)];
+            b.backgroundColor = [UIColor clearColor];
+            b.tint = (activity == DPActivityCharging) ? dpGreen() : dpRed();
+            b.level = self.batteryLevel < 0 ? 0.0 : self.batteryLevel;
+            b.charging = (activity == DPActivityCharging);
+            return b;
+        }
+        default: {
+            UIView *v = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8.0, 8.0)];
+            v.backgroundColor = [UIColor whiteColor];
+            v.layer.cornerRadius = 4.0;
+            return v;
+        }
+    }
+}
+
+- (void)configureDot:(UIView *)dot activity:(DPActivity)activity frame:(CGRect)frame {
+    dot.frame = frame;
+    dot.backgroundColor = [UIColor blackColor];
+    dot.layer.cornerRadius = 15.0;
+    dot.layer.borderWidth = 1.0;
+    dot.layer.borderColor = [UIColor colorWithWhite:0.14 alpha:1.0].CGColor;
+    dot.clipsToBounds = YES;
+    NSNumber *old = objc_getAssociatedObject(dot, "dpDotKind");
+    if (old && [old integerValue] == (NSInteger)activity && dot.subviews.count > 0) return;
+    objc_setAssociatedObject(dot, "dpDotKind", @((NSInteger)activity), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [dot.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    UIView *c = [self dotContentViewForActivity:activity];
+    c.userInteractionEnabled = NO;
+    c.center = CGPointMake(15.0, 15.0);
+    [dot addSubview:c];
+}
+
+- (void)openAppForActivity:(DPActivity)activity {
+    NSString *bid = nil;
+    switch (activity) {
+        case DPActivityMusic: bid = self.musicBundleID.length ? self.musicBundleID : @"com.apple.Music"; break;
+        case DPActivityTimer: bid = @"com.apple.mobiletimer"; break;
+        case DPActivityCall: bid = @"com.apple.mobilephone"; break;
+        case DPActivityNotification: bid = [self.peek objectForKey:@"section"]; break;
+        case DPActivityCharging:
+        case DPActivityLowBattery: bid = @"com.apple.Preferences"; break;
+        default: bid = nil; break;
+    }
+    if (bid.length) [self openBundleID:bid];
+}
+
+- (void)openBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return;
+    @try {
+        Class ws = NSClassFromString(@"LSApplicationWorkspace");
+        SEL defSel = sel_registerName("defaultWorkspace");
+        SEL openSel = sel_registerName("openApplicationWithBundleID:");
+        if (ws && [ws respondsToSelector:defSel]) {
+            id w = ((id (*)(id, SEL))objc_msgSend)((id)ws, defSel);
+            if (w && [w respondsToSelector:openSel]) {
+                ((BOOL (*)(id, SEL, id))objc_msgSend)(w, openSel, bundleID);
+                return;
+            }
+        }
+        Class ctrl = NSClassFromString(@"SBApplicationController");
+        SEL sharedSel = sel_registerName("sharedInstance");
+        if (ctrl && [ctrl respondsToSelector:sharedSel]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)ctrl, sharedSel);
+            SEL appSel = sel_registerName("applicationWithBundleIdentifier:");
+            if (inst && [inst respondsToSelector:appSel]) {
+                id app = ((id (*)(id, SEL, id))objc_msgSend)(inst, appSel, bundleID);
+                SEL launchSel = sel_registerName("launch");
+                if (app && [app respondsToSelector:launchSel]) {
+                    ((void (*)(id, SEL))objc_msgSend)(app, launchSel);
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+    }
 }
 
 - (void)timerPresetTapped:(DPControlButton *)sender {
@@ -1280,6 +1647,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
             if ([ad isKindOfClass:[NSData class]]) art = ad;
             id r = dpMRKeyRate ? d[dpMRKeyRate] : nil;
             if ([r respondsToSelector:@selector(doubleValue)]) rate = [r doubleValue];
+            id b1 = dpMRKeyBundleID ? d[dpMRKeyBundleID] : nil;
+            if ([b1 isKindOfClass:[NSString class]]) {
+                ss.musicBundleID = b1;
+            } else {
+                id b2 = dpMRKeyBundleID2 ? d[dpMRKeyBundleID2] : nil;
+                if ([b2 isKindOfClass:[NSString class]]) ss.musicBundleID = b2;
+            }
         }
         __block BOOL changed = NO;
         if (![title isEqualToString:ss.musicTitle ?: @""] || ![artist isEqualToString:ss.musicArtist ?: @""]) {
@@ -1299,6 +1673,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
             BOOL p = playing && (s2.musicTitle.length > 0);
             if (p != s2.musicPlaying) {
                 s2.musicPlaying = p;
+                if (p) s2.activityHidden = NO;
                 changed = YES;
             }
             if (changed) {
@@ -1383,6 +1758,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     NSString *key = [NSString stringWithFormat:@"%@-%d-%d-%d", pick.UUID.UUIDString, (int)isIncomingNow, (int)pick.hasConnected, (int)pick.isOutgoing];
     if (![key isEqualToString:self.callStateKey ?: @""]) {
         self.callStateKey = key;
+        self.activityHidden = NO;
         if (pick.hasConnected) {
             if (!self.callConnectedDate) self.callConnectedDate = [NSDate date];
         } else {
@@ -1433,6 +1809,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.timerTotal = minutes * 60.0;
     self.timerEndDate = [NSDate dateWithTimeIntervalSinceNow:self.timerTotal];
     self.timerState = 1;
+    self.activityHidden = NO;
     if (self.prefEnabled && self.prefTimer) {
         self.expanded = YES;
         self.expandedActivity = DPActivityTimer;
@@ -1468,6 +1845,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)timerFinish {
     self.timerState = 2;
     self.timerEndDate = nil;
+    self.activityHidden = NO;
     AudioServicesPlaySystemSound(1005);
     AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
     if (self.prefEnabled && self.prefTimer) {
@@ -1516,7 +1894,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (void)batteryChanged {
+    BOOL wasCharging = self.charging;
     [self readBatteryState];
+    if (wasCharging != self.charging) self.activityHidden = NO;
     self.needsRender = YES;
 }
 
@@ -1529,6 +1909,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         if (t.length == 0) t = @"新通知";
         self.peek = @{ @"title": t, @"message": message ?: @"", @"section": sectionID ?: @"" };
         self.peekUntil = [NSDate dateWithTimeIntervalSinceNow:5.0];
+        self.activityHidden = NO;
         if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
             self.expanded = YES;
             self.expandedActivity = DPActivityNotification;
