@@ -8,6 +8,8 @@
 #import <dlfcn.h>
 #import <CallKit/CallKit.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <AVFoundation/AVFoundation.h>
+#import <notify.h>
 
 #define DP_DOMAIN @"com.qwenwork.dynamicpeninsula"
 #define DP_TOP_Y 2.0
@@ -22,7 +24,9 @@ typedef NS_ENUM(NSInteger, DPActivity) {
     DPActivityNotification,
     DPActivityCharging,
     DPActivityLowBattery,
-    DPActivityRecording
+    DPActivityRecording,
+    DPActivityFlashlight,
+    DPActivityRinger
 };
 
 // idle styles
@@ -37,7 +41,9 @@ typedef NS_ENUM(NSInteger, DPGlyph) {
     DPGlyphPlay = 0,
     DPGlyphPause,
     DPGlyphNext,
-    DPGlyphBolt
+    DPGlyphBolt,
+    DPGlyphLockClosed,
+    DPGlyphLockOpen
 };
 
 // ---------------------------------------------------------------- prefs helpers
@@ -144,16 +150,37 @@ static UILabel *dpLabel(UIFont *font, UIColor *color) {
             [p fill];
             break;
         }
+        case DPGlyphLockClosed:
+        case DPGlyphLockOpen: {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.20, h * 0.46, w * 0.60, h * 0.44) cornerRadius:MAX(1.5, w * 0.10)] fill];
+            UIBezierPath *sh = [UIBezierPath bezierPath];
+            if (self.glyph == DPGlyphLockClosed) {
+                [sh moveToPoint:CGPointMake(w * 0.34, h * 0.48)];
+                [sh addLineToPoint:CGPointMake(w * 0.34, h * 0.32)];
+                [sh addArcWithCenter:CGPointMake(w * 0.50, h * 0.32) radius:w * 0.16 startAngle:M_PI endAngle:0 clockwise:YES];
+                [sh addLineToPoint:CGPointMake(w * 0.66, h * 0.48)];
+            } else {
+                [sh moveToPoint:CGPointMake(w * 0.34, h * 0.48)];
+                [sh addLineToPoint:CGPointMake(w * 0.34, h * 0.24)];
+                [sh addQuadCurveToPoint:CGPointMake(w * 0.70, h * 0.30) controlPoint:CGPointMake(w * 0.54, h * 0.08)];
+            }
+            sh.lineWidth = MAX(1.4, w * 0.11);
+            sh.lineCapStyle = kCGLineCapRound;
+            sh.lineJoinStyle = kCGLineJoinRound;
+            [sh stroke];
+            break;
+        }
     }
 }
 @end
 
-// ---------------------------------------------------------------- equalizer view (GPU-cheap: transform scaleY only, multicolor)
+// ---------------------------------------------------------------- equalizer view (GPU-cheap: transform scaleY only, single-hue gradient)
 @interface DPEqualizerView : UIView
 @property (nonatomic, assign) BOOL playing;
-@property (nonatomic, assign) BOOL multicolor;
+@property (nonatomic, strong) UIColor *baseColor;
 @property (nonatomic, strong) NSMutableArray *bars;
 @property (nonatomic, assign) NSUInteger phase;
+- (void)setBaseColor:(UIColor *)baseColor;
 - (void)advance;
 @end
 
@@ -173,15 +200,33 @@ static UILabel *dpLabel(UIFont *font, UIColor *color) {
     }
     return self;
 }
-- (void)setMulticolor:(BOOL)multicolor {
-    _multicolor = multicolor;
-    NSArray *colors = @[[UIColor colorWithRed:1.00 green:0.24 blue:0.36 alpha:1.0],
-                        [UIColor colorWithRed:1.00 green:0.62 blue:0.04 alpha:1.0],
-                        [UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0],
-                        [UIColor colorWithRed:0.20 green:0.55 blue:1.00 alpha:1.0]];
+- (void)setBaseColor:(UIColor *)baseColor {
+    _baseColor = baseColor;
+    UIColor *base = baseColor ?: [UIColor whiteColor];
+    CGFloat h = 0, s = 0, b = 0, a = 1;
+    if (![base getHue:&h saturation:&s brightness:&b alpha:&a]) {
+        h = 0; s = 0; b = 1; a = 1;
+    }
     for (NSUInteger i = 0; i < self.bars.count; i++) {
         UIView *bar = self.bars[i];
-        bar.backgroundColor = multicolor ? colors[i % colors.count] : [UIColor whiteColor];
+        // single-hue gradient: slight hue drift + brightness ramp across the 4 bars, top lighter than bottom
+        CGFloat drift = ((CGFloat)i - 1.5) * 0.022;
+        CGFloat hi = fmod(h + drift + 1.0, 1.0);
+        CGFloat bTop = MIN(1.0, b + 0.22);
+        CGFloat bBot = MAX(0.35, b - 0.08);
+        bar.backgroundColor = [UIColor colorWithHue:hi saturation:s brightness:bBot alpha:a];
+        bar.layer.masksToBounds = YES;
+        CAGradientLayer *gl = (CAGradientLayer *)[bar.layer valueForKey:@"dpGrad"];
+        if (![gl isKindOfClass:[CAGradientLayer class]]) {
+            gl = [CAGradientLayer layer];
+            gl.frame = bar.bounds;
+            gl.startPoint = CGPointMake(0.5, 0.0);
+            gl.endPoint = CGPointMake(0.5, 1.0);
+            [bar.layer addSublayer:gl];
+            [bar.layer setValue:gl forKey:@"dpGrad"];
+        }
+        gl.colors = @[(id)[UIColor colorWithHue:hi saturation:s brightness:bTop alpha:a].CGColor,
+                      (id)[UIColor colorWithHue:hi saturation:s brightness:bBot alpha:a].CGColor];
     }
 }
 - (void)advance {
@@ -311,6 +356,25 @@ typedef NS_ENUM(NSInteger, DPButtonKind) {
 @class DIIsland;
 @interface DIIsland (DPHitTesting)
 - (BOOL)isInteractiveAtPoint:(CGPoint)point;
+- (void)rootViewDidLayout;
+@end
+
+@interface DPRootViewController : UIViewController
+@property (nonatomic, weak) DIIsland *owner;
+@end
+
+@implementation DPRootViewController
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAll;
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    DIIsland *o = self.owner;
+    if (o) [o rootViewDidLayout];
+}
 @end
 
 @interface DPWindow : UIWindow
@@ -410,6 +474,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL prefTimer;
 @property (nonatomic, assign) BOOL prefRecording;
 @property (nonatomic, assign) BOOL prefFlyIn;
+@property (nonatomic, assign) BOOL prefFlashlight;
+@property (nonatomic, assign) BOOL prefRinger;
+@property (nonatomic, copy) NSString *prefEqColor;
 @property (nonatomic, assign) CGFloat prefCompactWidth;
 @property (nonatomic, assign) CGFloat prefAutoCollapse;
 
@@ -433,6 +500,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, strong) dispatch_source_t sysTimerSource;
 @property (nonatomic, assign) BOOL sysTimerActive;
 @property (nonatomic, assign) NSTimeInterval sysTimerFireDate;
+@property (nonatomic, assign) NSTimeInterval sysTimerIgnoreUntil;
 
 // screen recording (ReplayKit)
 @property (nonatomic, assign) BOOL screenRecording;
@@ -459,7 +527,44 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // fly-in
 @property (nonatomic, assign) NSTimeInterval flyInUntil;
 
+// root / layout (rotation-safe full-screen transparent window)
+@property (nonatomic, strong) DPRootViewController *rootVC;
+@property (nonatomic, strong) UIView *rootView;
+@property (nonatomic, assign) CGSize layoutSize;
+
+// flashlight (torch)
+@property (nonatomic, assign) BOOL torchOn;
+@property (nonatomic, assign) CGFloat torchLevel;
+@property (nonatomic, assign) CGFloat torchStartLevel;
+@property (nonatomic, assign) BOOL torchDragging;
+@property (nonatomic, assign) NSTimeInterval lastTorchApply;
+@property (nonatomic, strong) UIView *levelTrack;
+@property (nonatomic, strong) UIView *levelFill;
+
+// ringer switch
+@property (nonatomic, assign) BOOL ringerInitialized;
+@property (nonatomic, assign) BOOL ringerMuted;
+@property (nonatomic, assign) NSTimeInterval ringerUntil;
+
+// lock screen padlock
+@property (nonatomic, assign) BOOL deviceLocked;
+@property (nonatomic, assign) BOOL lockAnimOpen;
+@property (nonatomic, assign) NSTimeInterval lockAnimUntil;
+
 - (void)setupAll;
+- (void)setupLockObserver;
+- (void)handleLockStateChanged:(BOOL)locked;
+- (CGFloat)layoutWidth;
+- (UIColor *)eqColorForName:(NSString *)name;
+- (void)pollTorchAndRinger;
+- (void)refreshTorchState;
+- (void)applyTorchLevel:(CGFloat)level;
+- (void)onIslandPan:(UIPanGestureRecognizer *)recognizer;
+- (void)updateTorchBar;
+- (void)buildCompactFlashlightWidth:(CGFloat)w height:(CGFloat)h;
+- (void)buildExpandedFlashlightWidth:(CGFloat)w height:(CGFloat)h;
+- (void)buildCompactRingerWidth:(CGFloat)w height:(CGFloat)h muted:(BOOL)muted;
+- (void)buildExpandedRingerWidth:(CGFloat)w height:(CGFloat)h muted:(BOOL)muted;
 - (void)setupWindow;
 - (void)setupDots;
 - (void)setupSystemTimer;
@@ -532,6 +637,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)fetchSystemTimer;
 - (void)stopSystemTimer;
 - (id)replayRecorder;
+- (BOOL)recordingIndicatorWindowVisible;
 - (void)pollScreenRecording;
 - (void)stopScreenRecording;
 - (NSString *)recordingString;
@@ -587,6 +693,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self setupBattery];
     [self setupCalls];
     [self setupSystemTimer];
+    [self setupLockObserver];
     self.ticker = [NSTimer timerWithTimeInterval:0.3 target:self selector:@selector(onTick) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.ticker forMode:NSRunLoopCommonModes];
     self.needsRender = YES;
@@ -603,6 +710,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL ti = dpBool(@"timer", YES);
     BOOL rc = dpBool(@"recording", YES);
     BOOL fi = dpBool(@"flyin", YES);
+    BOOL fl = dpBool(@"flashlight", YES);
+    BOOL ri = dpBool(@"ringer", YES);
+    NSString *eq = dpString(@"eqColor", @"pink");
     NSString *st = dpString(@"idleStyle", @"notch13");
     NSInteger style = DPIdleStyleNotch13;
     if ([st isEqualToString:@"notch12"]) style = DPIdleStyleNotch12;
@@ -618,7 +728,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL changed = (en != self.prefEnabled) || (style != self.prefIdleStyle) ||
                    (mu != self.prefMusic) || (no != self.prefNotif) || (ca != self.prefCall) ||
                    (ba != self.prefBattery) || (ti != self.prefTimer) || (rc != self.prefRecording) ||
-                   (fi != self.prefFlyIn) ||
+                   (fi != self.prefFlyIn) || (fl != self.prefFlashlight) || (ri != self.prefRinger) ||
+                   ![eq isEqualToString:self.prefEqColor ?: @""] ||
                    (cw != self.prefCompactWidth) || (ac != self.prefAutoCollapse);
     self.prefEnabled = en;
     self.prefIdleStyle = style;
@@ -629,6 +740,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefTimer = ti;
     self.prefRecording = rc;
     self.prefFlyIn = fi;
+    self.prefFlashlight = fl;
+    self.prefRinger = ri;
+    self.prefEqColor = eq;
     self.prefCompactWidth = cw;
     self.prefAutoCollapse = ac;
     if (changed) self.needsRender = YES;
@@ -637,25 +751,27 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // ---------------------------------------------------------------- window
 - (void)setupWindow {
     if (self.window) return;
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
-    if (screenW < 100.0) screenW = 375.0;
-    self.window = [[DPWindow alloc] initWithFrame:CGRectMake(0, 0, screenW, 170.0)];
+    self.rootVC = [[DPRootViewController alloc] init];
+    self.rootVC.owner = self;
+    self.rootVC.view.backgroundColor = [UIColor clearColor];
+    self.rootView = self.rootVC.view;
+
+    self.window = [[DPWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     self.window.windowLevel = 100000.0;
     self.window.backgroundColor = [UIColor clearColor];
+    self.window.rootViewController = self.rootVC;
+    self.window.owner = self;
     self.window.hidden = YES;
 
-    UIViewController *root = [[UIViewController alloc] init];
-    root.view.backgroundColor = [UIColor clearColor];
-    root.view.frame = self.window.bounds;
-    self.window.rootViewController = root;
-
-    self.island = [[UIView alloc] initWithFrame:CGRectMake((screenW - 162.0) / 2.0, 0.0, 162.0, 32.0)];
+    self.layoutSize = self.rootView.bounds.size;
+    CGSize sz = self.layoutSize;
+    if (sz.width < 100.0) sz = [UIScreen mainScreen].bounds.size;
+    self.island = [[UIView alloc] initWithFrame:CGRectMake((sz.width - 162.0) / 2.0, 0.0, 162.0, 32.0)];
     self.island.backgroundColor = [UIColor blackColor];
     self.island.layer.cornerRadius = 16.0;
     self.island.clipsToBounds = YES;
     self.island.userInteractionEnabled = YES;
-    [root.view addSubview:self.island];
-    self.window.owner = self;
+    [self.rootView addSubview:self.island];
     [self setupDots];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandTap:)];
@@ -688,6 +804,29 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     swRight.delegate = self;
     swRight.cancelsTouchesInView = NO;
     [self.island addGestureRecognizer:swRight];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onIslandPan:)];
+    pan.delegate = self;
+    pan.cancelsTouchesInView = NO;
+    pan.maximumNumberOfTouches = 1;
+    [self.island addGestureRecognizer:pan];
+}
+
+- (void)rootViewDidLayout {
+    if (!self.rootView) return;
+    CGSize sz = self.rootView.bounds.size;
+    if (sz.width < 50.0 || sz.height < 50.0) return;
+    if (fabs(sz.width - self.layoutSize.width) > 1.0 || fabs(sz.height - self.layoutSize.height) > 1.0) {
+        self.layoutSize = sz;
+        self.renderKey = nil;
+        self.needsRender = YES;
+        [self renderAnimated:NO];
+    }
+}
+
+- (CGFloat)layoutWidth {
+    if (self.rootView && self.rootView.bounds.size.width > 50.0) return self.rootView.bounds.size.width;
+    return [UIScreen mainScreen].bounds.size.width;
 }
 
 - (void)setupDots {
@@ -800,6 +939,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     if (self.prefCall && [self callActive]) [arr addObject:@(DPActivityCall)];
     if (self.prefRecording && self.screenRecording) [arr addObject:@(DPActivityRecording)];
     if (self.prefTimer && [self timerActive]) [arr addObject:@(DPActivityTimer)];
+    if (self.prefFlashlight && self.torchOn) [arr addObject:@(DPActivityFlashlight)];
     if (self.prefMusic && self.musicPlaying && self.musicTitle.length > 0) [arr addObject:@(DPActivityMusic)];
     if (self.prefBattery) {
         if (self.charging) [arr addObject:@(DPActivityCharging)];
@@ -816,13 +956,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 - (DPActivity)currentActivity {
     if (!self.prefEnabled) return DPActivityNone;
+    if (self.prefRinger && self.ringerUntil > [NSDate timeIntervalSinceReferenceDate]) return DPActivityRinger;
     if (self.prefNotif && self.peek) return DPActivityNotification;
     if (self.activityHidden) return DPActivityNone;
     return [self primaryAvailableActivity];
 }
 
 - (CGRect)frameForActivity:(DPActivity)activity expanded:(BOOL)expanded {
-    CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
+    CGFloat screenW = [self layoutWidth];
     if (screenW < 100.0) screenW = 375.0;
     if (expanded) {
         // notch style: attached to the top edge, full width (covers status bar so time/signal/battery disappear)
@@ -889,8 +1030,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         case DPActivityRecording:
             base = [NSString stringWithFormat:@"%@-rec", m];
             break;
+        case DPActivityFlashlight:
+            base = [NSString stringWithFormat:@"%@-torch", m];
+            break;
+        case DPActivityRinger:
+            base = [NSString stringWithFormat:@"%@-ringer-%d", m, (int)self.ringerMuted];
+            break;
     }
-    return [NSString stringWithFormat:@"%d|%d|%ld|%ld|%ld|%@", (int)self.prefIdleStyle, (int)self.activityHidden, (long)self.splitCount, (long)self.dotRightKind, (long)self.dotLeftKind, base];
+    return [NSString stringWithFormat:@"%d|%d|%ld|%ld|%ld|%d|%d|%@", (int)self.prefIdleStyle, (int)self.activityHidden, (long)self.splitCount, (long)self.dotRightKind, (long)self.dotLeftKind, (int)self.deviceLocked, (int)self.lockAnimOpen, base];
 }
 
 // ---------------------------------------------------------------- render
@@ -911,6 +1058,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         if (self.expandedActivity == DPActivityNotification && (!self.prefNotif || !self.peek)) invalid = YES;
         if ((self.expandedActivity == DPActivityCharging || self.expandedActivity == DPActivityLowBattery) && !self.prefBattery) invalid = YES;
         if (self.expandedActivity == DPActivityRecording && (!self.prefRecording || !self.screenRecording)) invalid = YES;
+        if (self.expandedActivity == DPActivityFlashlight && (!self.prefFlashlight || !self.torchOn)) invalid = YES;
+        if (self.expandedActivity == DPActivityRinger && (!self.prefRinger || self.ringerUntil <= [NSDate timeIntervalSinceReferenceDate])) invalid = YES;
         if (invalid) {
             self.expanded = NO;
             self.expandedActivity = DPActivityNone;
@@ -999,6 +1148,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.recLabel = nil;
     self.eqView = nil;
     self.battView = nil;
+    self.levelTrack = nil;
+    self.levelFill = nil;
     CGFloat w = f.size.width, h = f.size.height;
     if (!self.expanded) {
         switch (activity) {
@@ -1010,6 +1161,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
             case DPActivityLowBattery: [self buildCompactBatteryCharging:NO width:w height:h]; break;
             case DPActivityNotification: [self buildCompactNotificationWidth:w height:h]; break;
             case DPActivityRecording: [self buildCompactRecordingWidth:w height:h]; break;
+            case DPActivityFlashlight: [self buildCompactFlashlightWidth:w height:h]; break;
+            case DPActivityRinger: [self buildCompactRingerWidth:w height:h muted:self.ringerMuted]; break;
         }
         return;
     }
@@ -1021,6 +1174,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         case DPActivityLowBattery: [self buildExpandedBatteryCharging:NO width:w height:h]; break;
         case DPActivityNotification: [self buildExpandedNotificationWidth:w height:h]; break;
         case DPActivityRecording: [self buildExpandedRecordingWidth:w height:h]; break;
+        case DPActivityFlashlight: [self buildExpandedFlashlightWidth:w height:h]; break;
+        case DPActivityRinger: [self buildExpandedRingerWidth:w height:h muted:self.ringerMuted]; break;
         case DPActivityNone:
         default: [self buildExpandedHubWidth:w height:h]; break;
     }
@@ -1047,7 +1202,15 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 // ---------------------------------------------------------------- compact builders
 - (void)buildCompactEmptyWidth:(CGFloat)w height:(CGFloat)h {
-    // pure black idle shape — no camera / speaker decorations
+    // pure black idle shape — no camera / speaker decorations; only a padlock on the lock screen
+    if (self.deviceLocked || self.lockAnimOpen) {
+        CGFloat ls = 16.0;
+        DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake((w - ls) / 2.0, (h - ls * 1.06) / 2.0 + 0.5, ls, ls * 1.06)];
+        lock.backgroundColor = [UIColor clearColor];
+        lock.glyph = self.deviceLocked ? DPGlyphLockClosed : DPGlyphLockOpen;
+        lock.tint = [UIColor colorWithWhite:0.93 alpha:1.0];
+        [self.island addSubview:lock];
+    }
 }
 
 - (void)buildCompactMusicWidth:(CGFloat)w height:(CGFloat)h {
@@ -1061,7 +1224,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self.island addSubview:title];
     DPEqualizerView *eq = [[DPEqualizerView alloc] initWithFrame:CGRectMake(w - 28.0, (h - 14.0) / 2.0, 18.0, 14.0)];
     eq.playing = self.musicPlaying;
-    eq.multicolor = YES;
+    [eq setBaseColor:[self eqColorForName:self.prefEqColor]];
     [self.island addSubview:eq];
     [eq advance];
     self.eqView = eq;
@@ -1348,6 +1511,100 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self.island addSubview:stop];
 }
 
+- (void)buildCompactFlashlightWidth:(CGFloat)w height:(CGFloat)h {
+    UIColor *yellow = [UIColor colorWithRed:1.0 green:0.84 blue:0.04 alpha:1.0];
+    UILabel *tag = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold], yellow);
+    tag.text = @"手电筒";
+    tag.frame = CGRectMake(14.0, 0, 56.0, h);
+    tag.center = CGPointMake(tag.center.x, h / 2.0);
+    [self.island addSubview:tag];
+    UILabel *t = dpLabel(dpMono(14.0, UIFontWeightSemibold), yellow);
+    t.textAlignment = NSTextAlignmentRight;
+    t.frame = CGRectMake(w - 64.0, 0, 52.0, h);
+    t.center = CGPointMake(t.center.x, h / 2.0);
+    t.text = [NSString stringWithFormat:@"%d%%", (int)roundf(MAX(0.0, MIN(1.0, self.torchLevel)) * 100.0)];
+    [self.island addSubview:t];
+    self.tickLabel = t;
+}
+
+- (void)buildExpandedFlashlightWidth:(CGFloat)w height:(CGFloat)h {
+    UIColor *yellow = [UIColor colorWithRed:1.0 green:0.84 blue:0.04 alpha:1.0];
+    UILabel *title = dpLabel([UIFont systemFontOfSize:18.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(18.0, 14.0, 200.0, 24.0);
+    title.text = @"手电筒";
+    [self.island addSubview:title];
+
+    UILabel *pct = dpLabel(dpMono(26.0, UIFontWeightBold), yellow);
+    pct.textAlignment = NSTextAlignmentRight;
+    pct.frame = CGRectMake(w - 132.0, 10.0, 114.0, 32.0);
+    pct.text = [NSString stringWithFormat:@"%d%%", (int)roundf(MAX(0.0, MIN(1.0, self.torchLevel)) * 100.0)];
+    [self.island addSubview:pct];
+    self.tickLabel = pct;
+
+    UILabel *hint = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium], dpGrayText());
+    hint.frame = CGRectMake(18.0, 42.0, w - 36.0, 16.0);
+    hint.text = @"在刘海上左右或上下拖动，调节亮度";
+    [self.island addSubview:hint];
+
+    CGFloat trackW = w - 36.0;
+    UIView *track = [[UIView alloc] initWithFrame:CGRectMake(18.0, 64.0, trackW, 12.0)];
+    track.backgroundColor = dpFill();
+    track.layer.cornerRadius = 6.0;
+    [self.island addSubview:track];
+    self.levelTrack = track;
+    CGFloat lv = MAX(0.05, MIN(1.0, self.torchLevel));
+    UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(2.0, 2.0, MAX(6.0, (trackW - 4.0) * lv), 8.0)];
+    fill.backgroundColor = yellow;
+    fill.layer.cornerRadius = 4.0;
+    [track addSubview:fill];
+    self.levelFill = fill;
+}
+
+- (void)updateTorchBar {
+    if (!self.levelTrack || !self.levelFill) return;
+    CGFloat trackW = self.levelTrack.bounds.size.width - 4.0;
+    CGFloat lv = MAX(0.05, MIN(1.0, self.torchLevel));
+    CGRect fr = self.levelFill.frame;
+    fr.size.width = MAX(6.0, trackW * lv);
+    self.levelFill.frame = fr;
+    NSString *s = [NSString stringWithFormat:@"%d%%", (int)roundf(lv * 100.0)];
+    if (self.tickLabel && ![self.tickLabel.text isEqualToString:s]) self.tickLabel.text = s;
+}
+
+- (void)buildCompactRingerWidth:(CGFloat)w height:(CGFloat)h muted:(BOOL)muted {
+    UILabel *badge = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightBold], muted ? dpOrange() : dpGreen());
+    badge.text = muted ? @"静" : @"铃";
+    badge.textAlignment = NSTextAlignmentCenter;
+    badge.frame = CGRectMake(12.0, 0, 20.0, h);
+    badge.center = CGPointMake(badge.center.x, h / 2.0);
+    [self.island addSubview:badge];
+    UILabel *tag = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+    tag.text = muted ? @"静音模式" : @"响铃模式";
+    tag.frame = CGRectMake(36.0, 0, w - 50.0, h);
+    tag.center = CGPointMake(tag.center.x, h / 2.0);
+    [self.island addSubview:tag];
+}
+
+- (void)buildExpandedRingerWidth:(CGFloat)w height:(CGFloat)h muted:(BOOL)muted {
+    UIColor *tint = muted ? dpOrange() : dpGreen();
+    UILabel *badge = dpLabel([UIFont systemFontOfSize:20.0 weight:UIFontWeightBold], tint);
+    badge.text = muted ? @"静" : @"铃";
+    badge.textAlignment = NSTextAlignmentCenter;
+    badge.frame = CGRectMake(18.0, 0, 44.0, h);
+    badge.center = CGPointMake(badge.center.x, h / 2.0);
+    [self.island addSubview:badge];
+
+    UILabel *title = dpLabel([UIFont systemFontOfSize:19.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(74.0, 18.0, w - 90.0, 25.0);
+    title.text = muted ? @"静音模式已开启" : @"静音模式已关闭";
+    [self.island addSubview:title];
+
+    UILabel *sub = dpLabel([UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium], dpGrayText());
+    sub.frame = CGRectMake(74.0, 46.0, w - 90.0, 18.0);
+    sub.text = muted ? @"静音拨片已拨到静音" : @"静音拨片已拨回响铃";
+    [self.island addSubview:sub];
+}
+
 - (void)buildExpandedHubWidth:(CGFloat)w height:(CGFloat)h {
     UILabel *title = dpLabel([UIFont systemFontOfSize:18.0 weight:UIFontWeightBold], [UIColor whiteColor]);
     title.frame = CGRectMake(18.0, 14.0, 160.0, 22.0);
@@ -1392,6 +1649,41 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 - (void)openTimerPreset:(DPControlButton *)sender {
     [self timerPresetTapped:sender];
+}
+
+- (UIColor *)eqColorForName:(NSString *)name {
+    if ([name isEqualToString:@"orange"]) return [UIColor colorWithRed:1.00 green:0.62 blue:0.04 alpha:1.0];
+    if ([name isEqualToString:@"green"]) return [UIColor colorWithRed:0.19 green:0.82 blue:0.35 alpha:1.0];
+    if ([name isEqualToString:@"blue"]) return [UIColor colorWithRed:0.04 green:0.52 blue:1.00 alpha:1.0];
+    if ([name isEqualToString:@"purple"]) return [UIColor colorWithRed:0.75 green:0.35 blue:0.95 alpha:1.0];
+    if ([name isEqualToString:@"red"]) return [UIColor colorWithRed:1.00 green:0.27 blue:0.23 alpha:1.0];
+    if ([name isEqualToString:@"white"]) return [UIColor whiteColor];
+    if ([name isEqualToString:@"mint"]) return [UIColor colorWithRed:0.39 green:0.90 blue:0.89 alpha:1.0];
+    return [UIColor colorWithRed:1.00 green:0.22 blue:0.37 alpha:1.0]; // pink (default)
+}
+
+// 手电筒展开时：在刘海上左右或上下拖动调节亮度
+- (void)onIslandPan:(UIPanGestureRecognizer *)recognizer {
+    if (!self.prefEnabled || !self.expanded || self.expandedActivity != DPActivityFlashlight) return;
+    CGPoint tr = [recognizer translationInView:self.island];
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        self.torchStartLevel = self.torchLevel;
+        self.torchDragging = YES;
+    } else if (recognizer.state == UIGestureRecognizerStateChanged) {
+        CGFloat w = MAX(120.0, self.layoutWidth);
+        CGFloat delta = (fabs(tr.x) >= fabs(tr.y)) ? tr.x : (-tr.y);
+        CGFloat lv = self.torchStartLevel + delta / (w * 0.72);
+        if (lv < 0.05) lv = 0.05;
+        if (lv > 1.0) lv = 1.0;
+        self.torchLevel = lv;
+        [self updateTorchBar];
+        [self applyTorchLevel:lv];
+    } else if (recognizer.state == UIGestureRecognizerStateEnded || recognizer.state == UIGestureRecognizerStateCancelled) {
+        self.torchDragging = NO;
+        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+        self.lastTorchApply = 0.0;
+        [self applyTorchLevel:self.torchLevel];
+    }
 }
 
 // 轻点：有活动 → 直接展开（录屏时 → 停止录制）；空闲 → 稍微变大弹一下；已展开 → 收起
@@ -1458,6 +1750,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // 向上滑动：收起已展开的详情
 - (void)onIslandSwipeUp:(UISwipeGestureRecognizer *)recognizer {
     if (!self.prefEnabled) return;
+    if (self.expanded && self.expandedActivity == DPActivityFlashlight) return;
     if (self.expanded) {
         self.expanded = NO;
         self.expandedActivity = DPActivityNone;
@@ -1890,6 +2183,7 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     if (self.sysTimerActive) {
         [self stopSystemTimer];
         self.sysTimerActive = NO;
+        self.sysTimerIgnoreUntil = [NSDate timeIntervalSinceReferenceDate] + 2.5;
     }
     self.timerState = 0;
     self.timerEndDate = nil;
@@ -1981,6 +2275,15 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         BOOL found = NO;
         for (id t in timers) {
             @try {
+                // MTTimerState: 2 = stopped, 3 = running, 4 = paused. Only running timers count.
+                unsigned long long st = 0;
+                BOOL hasState = NO;
+                SEL stSel = sel_registerName("state");
+                if ([t respondsToSelector:stSel]) {
+                    st = ((unsigned long long (*)(id, SEL))objc_msgSend)(t, stSel);
+                    hasState = YES;
+                }
+                if (hasState && st != 3) continue;
                 double remain = 0.0;
                 SEL remSel = sel_registerName("remainingTime");
                 if ([t respondsToSelector:remSel]) remain = ((double (*)(id, SEL))objc_msgSend)(t, remSel);
@@ -1990,7 +2293,8 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
                 double fr = remain;
                 if ([fire isKindOfClass:[NSDate class]]) {
                     double ff = [fire timeIntervalSinceNow];
-                    if (ff > fr) fr = ff;
+                    if (ff <= 0.5) continue;
+                    fr = ff;
                 }
                 if (fr > 0.5 && fr > bestRemain) {
                     bestRemain = fr;
@@ -2004,7 +2308,7 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         dispatch_async(dispatch_get_main_queue(), ^{
             DIIsland *ss = weakSelf;
             if (!ss) return;
-            BOOL on = found;
+            BOOL on = found && ([NSDate timeIntervalSinceReferenceDate] >= ss.sysTimerIgnoreUntil);
             if (on != ss.sysTimerActive) {
                 ss.sysTimerActive = on;
                 if (on) ss.activityHidden = NO;
@@ -2055,6 +2359,19 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     return rec;
 }
 
+- (BOOL)recordingIndicatorWindowVisible {
+    @try {
+        UIApplication *app = [UIApplication sharedApplication];
+        for (UIWindow *w in app.windows) {
+            if (!w || w.hidden || w.alpha < 0.01) continue;
+            NSString *cn = NSStringFromClass([w class]);
+            if ([cn rangeOfString:@"RecordingIndicator"].location != NSNotFound) return YES;
+        }
+    } @catch (NSException *exception) {
+    }
+    return NO;
+}
+
 - (void)pollScreenRecording {
     if (!self.prefRecording) {
         if (self.screenRecording) {
@@ -2065,17 +2382,15 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     }
     id rec = [self replayRecorder];
     if (!rec) return;
-    BOOL on = NO;
+    BOOL recSays = NO;
     @try {
         SEL s1 = sel_registerName("isRecording");
-        if ([rec respondsToSelector:s1]) on = ((BOOL (*)(id, SEL))objc_msgSend)(rec, s1);
-        if (!on) {
-            SEL s2 = sel_registerName("systemRecording");
-            if ([rec respondsToSelector:s2]) on = ((BOOL (*)(id, SEL))objc_msgSend)(rec, s2);
-        }
+        if ([rec respondsToSelector:s1]) recSays = ((BOOL (*)(id, SEL))objc_msgSend)(rec, s1);
     } @catch (NSException *exception) {
-        on = NO;
+        recSays = NO;
     }
+    // Must ALSO see the red recording-indicator window inside SpringBoard; prevents a stuck "recording" pill
+    BOOL on = recSays && [self recordingIndicatorWindowVisible];
     if (on && !self.screenRecording) {
         self.screenRecording = YES;
         self.recStartTime = [NSDate timeIntervalSinceReferenceDate];
@@ -2134,6 +2449,158 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     NSInteger secs = (NSInteger)(now - self.recStartTime);
     if (secs < 0) secs = 0;
     return [self formatSeconds:secs];
+}
+
+// ---------------------------------------------------------------- flashlight (torch) + ringer switch
+- (void)refreshTorchState {
+    if (!self.prefFlashlight) {
+        if (self.torchOn) {
+            self.torchOn = NO;
+            self.needsRender = YES;
+        }
+        return;
+    }
+    if (self.torchDragging) return;
+    BOOL on = NO;
+    CGFloat lv = 0.0;
+    @try {
+        static AVCaptureDevice *dev = nil;
+        static BOOL tried = NO;
+        if (!tried) {
+            tried = YES;
+            dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        }
+        if (dev) {
+            on = (dev.torchMode == AVCaptureDeviceTorchModeOn);
+            if (on) {
+                lv = dev.torchLevel;
+                if (lv < 0.02) lv = 0.02;
+                if (lv > 1.0) lv = 1.0;
+            }
+        }
+    } @catch (NSException *exception) {
+        on = NO;
+    }
+    if (on && !self.torchOn) {
+        self.torchOn = YES;
+        self.torchLevel = lv;
+        self.activityHidden = NO;
+        if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
+            self.expanded = YES;
+            self.expandedActivity = DPActivityFlashlight;
+        }
+        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+        self.needsRender = YES;
+    } else if (!on && self.torchOn) {
+        self.torchOn = NO;
+        if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
+            self.expanded = NO;
+            self.expandedActivity = DPActivityNone;
+        }
+        self.needsRender = YES;
+    } else if (on && self.torchOn) {
+        if (fabs(lv - self.torchLevel) > 0.04) {
+            self.torchLevel = lv;
+            if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
+                [self updateTorchBar];
+            } else {
+                self.needsRender = YES;
+            }
+        }
+    }
+}
+
+- (void)applyTorchLevel:(CGFloat)level {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - self.lastTorchApply < 0.07) return;
+    self.lastTorchApply = now;
+    @try {
+        AVCaptureDevice *dev = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        if (dev && [dev isTorchAvailable]) {
+            if ([dev lockForConfiguration:nil]) {
+                CGFloat lv = MAX(0.02, MIN(1.0, level));
+                [dev setTorchModeOnWithLevel:lv error:nil];
+                [dev unlockForConfiguration];
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
+- (void)pollTorchAndRinger {
+    [self refreshTorchState];
+    if (!self.prefRinger) {
+        self.ringerInitialized = YES;
+        return;
+    }
+    BOOL muted = NO;
+    BOOL ok = NO;
+    @try {
+        Class mc = NSClassFromString(@"SBMediaController");
+        SEL sh = sel_registerName("sharedInstance");
+        if (mc && [mc respondsToSelector:sh]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)mc, sh);
+            SEL ms = sel_registerName("isRingerMuted");
+            if (inst && [inst respondsToSelector:ms]) {
+                muted = ((BOOL (*)(id, SEL))objc_msgSend)(inst, ms);
+                ok = YES;
+            }
+        }
+    } @catch (NSException *exception) {
+        ok = NO;
+    }
+    if (!ok) return;
+    if (!self.ringerInitialized) {
+        self.ringerInitialized = YES;
+        self.ringerMuted = muted;
+        return;
+    }
+    if (muted != self.ringerMuted) {
+        self.ringerMuted = muted;
+        self.ringerUntil = [NSDate timeIntervalSinceReferenceDate] + 1.15;
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate);
+        self.activityHidden = NO;
+        if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
+            self.expanded = YES;
+            self.expandedActivity = DPActivityRinger;
+        }
+        self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+        self.needsRender = YES;
+    }
+}
+
+// ---------------------------------------------------------------- lock screen state (padlock on the notch)
+- (void)setupLockObserver {
+    static int token = 0;
+    static BOOL registered = NO;
+    if (registered) return;
+    registered = YES;
+    notify_register_dispatch("com.apple.springboard.lockstate", &token, dispatch_get_main_queue(), ^(int t) {
+        uint64_t state = 0;
+        notify_get_state(t, &state);
+        [[DIIsland shared] handleLockStateChanged:(state == 1)];
+    });
+    uint64_t st = 0;
+    if (notify_get_state(token, &st) == NOTIFY_STATUS_OK) {
+        self.deviceLocked = (st == 1);
+    }
+}
+
+- (void)handleLockStateChanged:(BOOL)locked {
+    void (^work)(void) = ^{
+        BOOL was = self.deviceLocked;
+        self.deviceLocked = locked;
+        if (was && !locked) {
+            self.lockAnimOpen = YES;
+            self.lockAnimUntil = [NSDate timeIntervalSinceReferenceDate] + 0.9;
+        } else if (!locked) {
+            self.lockAnimOpen = NO;
+        }
+        self.needsRender = YES;
+        [self renderAnimated:YES];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 // ---------------------------------------------------------------- battery
@@ -2234,11 +2701,25 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     self.tickCount++;
     if ((self.tickCount % 2) == 0) {
         [self pollScreenRecording];
+        [self pollTorchAndRinger];
     }
     if ((self.tickCount % 10) == 0) {
         [self loadPrefs];
     }
     if (self.prefEnabled) {
+        NSTimeInterval tickNow = [NSDate timeIntervalSinceReferenceDate];
+        if (self.ringerUntil > 0.0 && tickNow >= self.ringerUntil) {
+            self.ringerUntil = 0.0;
+            if (self.expanded && self.expandedActivity == DPActivityRinger) {
+                self.expanded = NO;
+                self.expandedActivity = DPActivityNone;
+            }
+            self.needsRender = YES;
+        }
+        if (self.lockAnimOpen && tickNow >= self.lockAnimUntil) {
+            self.lockAnimOpen = NO;
+            self.needsRender = YES;
+        }
         if (self.timerState == 1 && self.timerEndDate && [self.timerEndDate timeIntervalSinceNow] <= 0.0) {
             [self timerFinish];
         }
@@ -2291,6 +2772,8 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         }
     } else if (act == DPActivityMusic) {
         if (self.eqView) [self.eqView advance];
+    } else if (act == DPActivityFlashlight) {
+        if (!self.torchDragging) [self updateTorchBar];
     } else if (act == DPActivityCharging || act == DPActivityLowBattery) {
         CGFloat lv = self.batteryLevel < 0.0f ? 0.0 : (CGFloat)self.batteryLevel;
         if (self.battView) {
