@@ -1,0 +1,9 @@
+Package: com.qwenwork.dynamicpeninsula
+Name: 灵动半岛（Dynamic Peninsula）
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: 为 iPhone 6 / iOS 12 打造的灵动岛风格顶部半岛：胶囊展开/收起弹性动画，支持音乐播放（专辑封面、歌名、播放/暂停/下一首、律动条）、计时器上岛、通知消息（微信/短信等）、来电与通话、低电量与充电提示、空闲时快速计时。设置入口：设置 → 灵动半岛。
+Maintainer: qwenwork
+Author: qwenwork
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 11.0)
