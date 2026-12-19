@@ -9,6 +9,7 @@
 - (void)handleTorchPowerChanged:(BOOL)on;
 - (void)handleTorchLevelChanged:(unsigned long long)level;
 - (void)handleRingerHUDActivate:(int)mode;
+- (void)handleSiriActiveChanged:(BOOL)active;
 - (BOOL)volumeHUDEnabled;
 - (void)handleVolumeHUDWithMode:(int)mode volume:(float)volume;
 - (void)updateVolumeFromSystem:(float)volume;
