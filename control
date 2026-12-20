@@ -1,8 +1,8 @@
 Package: com.qwenwork.dynamicpeninsula
 Name: 灵动半岛（Dynamic Peninsula）
-Version: 2.0.0
+Version: 2.1.0
 Architecture: iphoneos-arm
-Description: iPhone 6 / iOS 12 灵动岛风格刘海：暂停后关闭音乐 App 自动清掉暂停胶囊；锁屏刘海明显变长(+64pt 动画)+小锁弹出/开锁动画，解锁后恢复原长；手电筒检测加强（运行时 hook SBUIFlashlightController + level/AVFlashlight/AVCaptureDevice 多路轮询），打开即竖直伸长成亮度面板可无级调光；低电量模式开/关与电量 20% 进出均有提示胶囊（NSProcessInfo + Darwin 状态双检测）；录屏与系统 3-2-1 同步、轻点展开后停止；通知由岛接管时抑制系统顶部横幅并以刘海下方悬浮卡片显示，未接管横幅也下移到岛下方；App 资源库支持桌面最右页继续左滑打开（分类卡片/搜索/缩放动画）；桌面删除 App 弹框新增「从主屏幕移除（保留在 App 资源库）」；Siri 跑马灯改为低开销渐变光环；音量条重做为 iOS 18 风格左侧居中竖向胶囊；新增 iOS 18 风格桌面图标按压动画；桌面 App 设置页新增「查看所有可上岛内容」一览与实时检测，按应用通知选择器显示真实应用图标。设置入口：桌面「灵动半岛」App 与 设置 → 灵动半岛。
+Description: iPhone 6 / iOS 12 灵动岛风格刘海：横屏适配重做——自动检测横屏状态（设备方向+状态栏方向双判定），岛本体固定在物理顶部中央（横屏时在侧边原位置竖着显示），App 资源库与音量条随横屏旋转保持正向；暂停后关闭音乐 App 自动清掉暂停胶囊；锁屏刘海明显变长(+64pt 动画)+小锁弹出/开锁动画，解锁后恢复原长；手电筒检测加强（运行时 hook SBUIFlashlightController + level/AVFlashlight/AVCaptureDevice 多路轮询），打开即竖直伸长成亮度面板可无级调光；低电量模式开/关与电量 20% 进出均有提示胶囊（NSProcessInfo + Darwin 状态双检测）；录屏与系统 3-2-1 同步、轻点展开后停止；通知由岛接管时抑制系统顶部横幅并以刘海下方悬浮卡片显示，未接管横幅也下移到岛下方；App 资源库支持桌面最右页继续左滑打开（分类卡片/搜索/缩放动画）；桌面删除 App 弹框新增「从主屏幕移除（保留在 App 资源库）」；Siri 跑马灯改为低开销渐变光环；音量条重做为 iOS 18 风格左侧居中竖向胶囊；新增 iOS 18 风格桌面图标按压动画；桌面 App 设置页新增「查看所有可上岛内容」一览与实时检测，按应用通知选择器显示真实应用图标。设置入口：桌面「灵动半岛」App 与 设置 → 灵动半岛。
 Maintainer: qwenwork
 Author: qwenwork
 Section: Tweaks

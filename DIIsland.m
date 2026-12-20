@@ -1,4 +1,4 @@
-// DynamicPeninsula (灵动半岛) v2.0.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
+// DynamicPeninsula (灵动半岛) v2.1.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
 // Injected into SpringBoard. All private APIs are resolved dynamically and guarded.
 
 #import "DIIsland.h"
@@ -566,6 +566,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, copy) NSString *detailCategory;
 @property (nonatomic, strong) NSArray *detailApps;
 @property (nonatomic, assign) BOOL built;
+@property (nonatomic, assign) CGAffineTransform baseTransform;
 - (instancetype)initWithFrame:(CGRect)frame iconProvider:(UIImage *(^)(NSString *bid))provider onLaunch:(void (^)(NSString *bid))onLaunch;
 - (void)showAnimated;
 - (void)dismissAnimated;
@@ -724,6 +725,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, strong) UIView *stage;
 @property (nonatomic, strong) UIView *islandShadow;
 @property (nonatomic, assign) CGSize layoutSize;
+@property (nonatomic, assign) BOOL isLandscape;
+@property (nonatomic, assign) CGFloat landscapeAngle;
 
 // Siri marquee glow
 @property (nonatomic, assign) BOOL prefSiri;
@@ -924,6 +927,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)handleAppDidBecomeForeground:(NSString *)bundleID;
 - (void)handleAppTerminated:(NSString *)bundleID;
 - (void)decorateDeleteAlertController:(id)controller;
+- (UIInterfaceOrientation)currentInterfaceOrientation;
+- (void)layoutAppLibraryForOrientation;
+- (CGAffineTransform)volumeBaseTransform;
 - (void)setupHomeScrollHook;
 - (UIScrollView *)findHomeScrollView;
 - (UIScrollView *)findIconScrollIn:(UIView *)v depth:(int)depth;
@@ -1132,6 +1138,7 @@ static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name
 - (void)setupAll {
     if (self.started) return;
     self.started = YES;
+    [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
     [self loadPrefs];
     [self setupWindow];
     [self setupMedia];
@@ -1368,41 +1375,56 @@ static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name
     }
 }
 
+// 横竖屏检测：SpringBoard 进程里 statusBarOrientation 可能一直返回竖屏，
+// 因此同时参考已开启通知的 UIDevice.orientation，任一为横屏即进入横屏状态。
+- (UIInterfaceOrientation)currentInterfaceOrientation {
+    UIInterfaceOrientation o = [[UIApplication sharedApplication] statusBarOrientation];
+    UIDeviceOrientation d = [[UIDevice currentDevice] orientation];
+    UIInterfaceOrientation devO = (UIInterfaceOrientation)0;
+    if (d == UIDeviceOrientationLandscapeLeft) devO = UIInterfaceOrientationLandscapeRight;
+    else if (d == UIDeviceOrientationLandscapeRight) devO = UIInterfaceOrientationLandscapeLeft;
+    else if (d == UIDeviceOrientationPortrait) devO = UIInterfaceOrientationPortrait;
+    else if (d == UIDeviceOrientationPortraitUpsideDown) devO = UIInterfaceOrientationPortraitUpsideDown;
+    if (o == UIInterfaceOrientationLandscapeLeft || o == UIInterfaceOrientationLandscapeRight) return o;
+    if (devO == UIInterfaceOrientationLandscapeLeft || devO == UIInterfaceOrientationLandscapeRight) return devO;
+    if (devO != (UIInterfaceOrientation)0) return devO;
+    return o;
+}
+
+// 横屏适配：岛本体始终固定在物理屏幕顶部中央（物理坐标不旋转）——
+// 横屏时看起来就是贴在侧边（原位置）竖着的一条半岛；只有 App 资源库 / 音量条跟随横屏方向旋转以保持正向可读。
 - (void)updateStageOrientation {
     if (!self.stage) return;
-    UIInterfaceOrientation o = [[UIApplication sharedApplication] statusBarOrientation];
-    CGSize screen = [UIScreen mainScreen].bounds.size;
+    UIInterfaceOrientation o = [self currentInterfaceOrientation];
+    BOOL land = (o == UIInterfaceOrientationLandscapeLeft || o == UIInterfaceOrientationLandscapeRight);
     CGFloat angle = 0.0;
-    CGSize sz = screen;
-    if (o == UIInterfaceOrientationLandscapeLeft) {
-        angle = M_PI_2;
-        sz = CGSizeMake(screen.height, screen.width);
-    } else if (o == UIInterfaceOrientationLandscapeRight) {
-        angle = -M_PI_2;
-        sz = CGSizeMake(screen.height, screen.width);
-    } else if (o == UIInterfaceOrientationPortraitUpsideDown) {
-        angle = M_PI;
+    if (o == UIInterfaceOrientationLandscapeLeft) angle = M_PI_2;
+    else if (o == UIInterfaceOrientationLandscapeRight) angle = -M_PI_2;
+    else if (o == UIInterfaceOrientationPortraitUpsideDown) angle = M_PI;
+    CGSize screen = [UIScreen mainScreen].bounds.size;
+    BOOL stageWrong = (fabs(self.stage.bounds.size.width - screen.width) > 0.5) || (fabs(self.stage.bounds.size.height - screen.height) > 0.5);
+    if (stageWrong) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        self.stage.transform = CGAffineTransformIdentity;
+        self.stage.bounds = CGRectMake(0.0, 0.0, screen.width, screen.height);
+        self.stage.center = CGPointMake(screen.width / 2.0, screen.height / 2.0);
+        [CATransaction commit];
+        self.layoutSize = screen;
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    self.stage.transform = CGAffineTransformIdentity;
-    self.stage.bounds = CGRectMake(0.0, 0.0, sz.width, sz.height);
-    self.stage.center = CGPointMake(screen.width / 2.0, screen.height / 2.0);
-    self.stage.transform = CGAffineTransformMakeRotation(angle);
-    [CATransaction commit];
-    [self layoutSiriGlow];
+    BOOL changed = stageWrong || (land != self.isLandscape) || (fabs(angle - self.landscapeAngle) > 0.01);
+    self.isLandscape = land;
+    self.landscapeAngle = angle;
+    if (!changed) return;
+    // 岛本体保持物理顶部居中不旋转；资源库/音量条/热区按横屏状态重新布局
+    [self layoutAppLibraryForOrientation];
     [self layoutVolumeHUD];
-    if (fabs(sz.width - self.layoutSize.width) > 1.0 || fabs(sz.height - self.layoutSize.height) > 1.0) {
-        self.layoutSize = sz;
-        self.renderKey = nil;
-        self.needsRender = YES;
-        [self renderAnimated:NO];
-    }
-    // 让右边缘热区与 App 资源库跟随新的 stage 尺寸
     if (self.appLibHotZone) {
-        self.appLibHotZone.frame = CGRectMake(sz.width - 28.0, 70.0, 28.0, MAX(80.0, sz.height - 180.0));
+        self.appLibHotZone.frame = CGRectMake(screen.width - 28.0, 70.0, 28.0, MAX(80.0, screen.height - 180.0));
     }
-    if (self.appLibrary && !self.appLibrary.hidden) [self relayoutAppLibrary];
+    self.renderKey = nil;
+    self.needsRender = YES;
+    [self renderAnimated:YES];
 }
 
 - (CGFloat)layoutWidth {
@@ -4282,16 +4304,36 @@ static NSArray *dpParseLRC(NSString *lrc) {
     [self layoutVolumeHUD];
 }
 
+- (CGAffineTransform)volumeBaseTransform {
+    if (self.isLandscape) return CGAffineTransformMakeRotation(self.landscapeAngle);
+    if (fabs(self.landscapeAngle - M_PI) < 0.01) return CGAffineTransformMakeRotation(M_PI);
+    return CGAffineTransformIdentity;
+}
+
 - (void)layoutVolumeHUD {
     if (!self.volumeHUD || !self.stage) return;
     CGFloat W = 56.0, H = 206.0;
-    CGFloat sx = 16.0;
-    CGFloat sy = round((self.stage.bounds.size.height - H) / 2.0);
-    if (sy < 24.0) sy = 24.0;
+    CGSize phys = self.stage.bounds.size;
+    CGAffineTransform base = [self volumeBaseTransform];
+    self.volumeHUD.transform = CGAffineTransformIdentity;
     self.volumeHUD.bounds = CGRectMake(0.0, 0.0, W, H);
-    self.volumeHUD.center = CGPointMake(sx + W / 2.0, sy + H / 2.0);
     self.volumeTrack.frame = CGRectMake(5.0, 5.0, W - 10.0, H - 5.0 - 40.0);
     self.volumeIcon.frame = CGRectMake((W - 18.0) / 2.0, H - 30.0, 18.0, 18.0);
+    if (self.isLandscape) {
+        // 横屏逻辑坐标（phys.height × phys.width）里放在左侧 16pt、垂直居中，再旋转到物理坐标
+        CGSize logical = CGSizeMake(phys.height, phys.width);
+        CGPoint lp = CGPointMake(16.0 + W / 2.0, round((logical.height - H) / 2.0) + H / 2.0);
+        CGPoint rel = CGPointMake(lp.x - logical.width / 2.0, lp.y - logical.height / 2.0);
+        CGFloat c = cos(self.landscapeAngle), s = sin(self.landscapeAngle);
+        CGPoint pc = CGPointMake(phys.width / 2.0 + rel.x * c - rel.y * s, phys.height / 2.0 + rel.x * s + rel.y * c);
+        self.volumeHUD.center = pc;
+        self.volumeHUD.transform = base;
+    } else {
+        CGFloat sy = round((phys.height - H) / 2.0);
+        if (sy < 24.0) sy = 24.0;
+        self.volumeHUD.center = CGPointMake(16.0 + W / 2.0, sy + H / 2.0);
+        self.volumeHUD.transform = base;
+    }
     [self updateVolumeFill];
 }
 
@@ -4318,10 +4360,10 @@ static NSArray *dpParseLRC(NSString *lrc) {
         self.volumeShown = YES;
         [self layoutVolumeHUD];
         self.volumeHUD.hidden = NO;
-        self.volumeHUD.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        self.volumeHUD.transform = CGAffineTransformScale([self volumeBaseTransform], 0.86, 0.86);
         [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
             self.volumeHUD.alpha = 1.0;
-            self.volumeHUD.transform = CGAffineTransformIdentity;
+            self.volumeHUD.transform = [self volumeBaseTransform];
         } completion:nil];
     }
     [self updateVolumeFill];
@@ -4332,11 +4374,11 @@ static NSArray *dpParseLRC(NSString *lrc) {
     self.volumeShown = NO;
     [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self.volumeHUD.alpha = 0.0;
-        self.volumeHUD.transform = CGAffineTransformMakeScale(0.92, 0.92);
+        self.volumeHUD.transform = CGAffineTransformScale([self volumeBaseTransform], 0.92, 0.92);
     } completion:^(BOOL finished) {
         if (!self.volumeShown) {
             self.volumeHUD.hidden = YES;
-            self.volumeHUD.transform = CGAffineTransformIdentity;
+            self.volumeHUD.transform = [self volumeBaseTransform];
         }
     }];
 }
@@ -4828,6 +4870,7 @@ static UIBezierPath *dpSiriRingPath(CGRect b, CGFloat inset, CGFloat radius) {
     }
     if (self.started && (self.tickCount % 10) == 0) {
         [self writeDiagFile];
+        [self updateStageOrientation];
     }
     if (self.started && (self.tickCount % 20) == 0) {
         // 偏好文件兜底轮询降到 6s（Darwin 通知仍是即时生效的主通道）
@@ -5036,6 +5079,30 @@ static UIBezierPath *dpSiriRingPath(CGRect b, CGFloat inset, CGFloat radius) {
     [self.stage addSubview:lib];
     self.appLibrary = lib;
     self.appLibraryBuilt = YES;
+    [self layoutAppLibraryForOrientation];
+}
+
+// App 资源库：竖屏铺满物理屏幕；横屏时按横屏逻辑尺寸（667×375）旋转到正向显示
+- (void)layoutAppLibraryForOrientation {
+    DPAppLibraryView *lib = self.appLibrary;
+    if (!lib || !self.stage) return;
+    CGSize phys = self.stage.bounds.size;
+    if (phys.width < 50.0 || phys.height < 50.0) return;
+    CGPoint center = CGPointMake(phys.width / 2.0, phys.height / 2.0);
+    if (self.isLandscape) {
+        lib.transform = CGAffineTransformIdentity;
+        lib.bounds = CGRectMake(0.0, 0.0, phys.height, phys.width);
+        lib.center = center;
+        lib.baseTransform = CGAffineTransformMakeRotation(self.landscapeAngle);
+        lib.transform = lib.baseTransform;
+    } else {
+        lib.transform = CGAffineTransformIdentity;
+        lib.bounds = CGRectMake(0.0, 0.0, phys.width, phys.height);
+        lib.center = center;
+        lib.baseTransform = (fabs(self.landscapeAngle - M_PI) < 0.01) ? CGAffineTransformMakeRotation(M_PI) : CGAffineTransformIdentity;
+        lib.transform = lib.baseTransform;
+    }
+    if (!lib.hidden) [lib relayout];
 }
 
 - (void)onAppLibEdgePan:(UIScreenEdgePanGestureRecognizer *)recognizer {
@@ -5048,7 +5115,7 @@ static UIBezierPath *dpSiriRingPath(CGRect b, CGFloat inset, CGFloat radius) {
 
 - (void)showAppLibrary {
     if (!self.prefEnabled || !self.prefAppLibrary || !self.appLibrary) return;
-    self.appLibrary.frame = self.stage.bounds;
+    [self layoutAppLibraryForOrientation];
     [self.appLibrary showAnimated];
 }
 
@@ -5057,9 +5124,7 @@ static UIBezierPath *dpSiriRingPath(CGRect b, CGFloat inset, CGFloat radius) {
 }
 
 - (void)relayoutAppLibrary {
-    if (!self.appLibrary) return;
-    self.appLibrary.frame = self.stage.bounds;
-    [self.appLibrary relayout];
+    [self layoutAppLibraryForOrientation];
 }
 
 // 首页点「×」删除 App 时拦截系统的确认弹框，换成 iOS 14 风格三选一：从主屏幕移除 / 删除 App / 取消
@@ -5847,14 +5912,14 @@ static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name
     [self rebuildCards];
     self.scroll.contentOffset = CGPointMake(0.0, 0.0);
     self.alpha = 0.0;
-    self.transform = CGAffineTransformMakeScale(1.06, 1.06);
+    self.transform = CGAffineTransformScale(self.baseTransform, 1.06, 1.06);
     self.blur.alpha = 0.0;
     self.dim.alpha = 0.0;
     [UIView animateWithDuration:0.30 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
         self.alpha = 1.0;
         self.blur.alpha = 0.92;
         self.dim.alpha = 1.0;
-        self.transform = CGAffineTransformIdentity;
+        self.transform = self.baseTransform;
     } completion:nil];
     NSInteger idx = 0;
     for (DPAppLibCard *card in self.cards) {
@@ -5873,11 +5938,11 @@ static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name
     [self endEditing:YES];
     [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
         self.alpha = 0.0;
-        self.transform = CGAffineTransformMakeScale(1.05, 1.05);
+        self.transform = CGAffineTransformScale(self.baseTransform, 1.05, 1.05);
     } completion:^(BOOL finished) {
         self.hidden = YES;
         self.alpha = 1.0;
-        self.transform = CGAffineTransformIdentity;
+        self.transform = self.baseTransform;
         self.detailView.hidden = YES;
         self.resultsScroll.hidden = YES;
         self.scroll.hidden = NO;
@@ -6012,7 +6077,7 @@ static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name
         if (!ss) return;
         ss.hidden = YES;
         ss.alpha = 1.0;
-        ss.transform = CGAffineTransformIdentity;
+        ss.transform = ss.baseTransform;
         ss.detailView.hidden = YES;
         ss.resultsScroll.hidden = YES;
         ss.scroll.hidden = NO;
