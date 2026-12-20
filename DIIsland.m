@@ -778,7 +778,6 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)setupSiriGlow;
 - (void)layoutSiriGlow;
 - (void)buildSiriGlowLayers;
-- (UIBezierPath *)siriEdgePathInBounds:(CGRect)b inset:(CGFloat)inset radius:(CGFloat)radius;
 - (void)startSiriGlowAnimations;
 - (void)handleSiriActiveChanged:(BOOL)active;
 - (void)pollSiriState;
