@@ -444,7 +444,7 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
     f.numberOfLines = 0;
     f.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
     f.textColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-    f.text = @"手势：轻点活动直接展开（录屏中=停止录制）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹，不再弹出计时面板）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动），拖圆点回胶囊收回。\n\n手电筒打开时半岛会自动向下伸长，在面板上左右/上下拖动即可无级调节亮度，关闭手电筒自动收回。\n\n锁屏时刘海左侧显示完整小锁，解锁后播放开锁动画并回到待机。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
+    f.text = @"手势：轻点活动直接展开（录屏中=停止录制）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹，不再弹出计时面板）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动），拖圆点回胶囊收回。\n\n手电筒打开时半岛会自动向下伸长，在面板上左右/上下拖动即可无级调节亮度，关闭手电筒自动收回。插上电源时刘海短暂显示充电提示约 4 秒后自动收回待机，不常驻。\n\n锁屏时刘海左侧显示完整小锁，解锁后播放开锁动画并回到待机。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
     f.textAlignment = NSTextAlignmentLeft;
     [self.scroll addSubview:f];
     self.y += 200.0;
