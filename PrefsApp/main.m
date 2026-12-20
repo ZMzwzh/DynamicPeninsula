@@ -20,7 +20,11 @@ static UISlider *gHeightSlider = nil;
 static UISwitch *gNotifAllSwitch = nil;
 static UILabel *gPickAppsLabel = nil;
 
-@class DPAppPickerViewController;
+@interface DPAppPickerViewController : UITableViewController
+@property (nonatomic, strong) NSArray *apps;
+@property (nonatomic, strong) NSMutableSet *chosen;
+@end
+
 @interface DPSettingsViewController : UIViewController
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UIView *card;
@@ -586,11 +590,6 @@ static NSArray *dpLoadInstalledApps(void) {
     }];
     return out;
 }
-
-@interface DPAppPickerViewController : UITableViewController
-@property (nonatomic, strong) NSArray *apps;
-@property (nonatomic, strong) NSMutableSet *chosen;
-@end
 
 @implementation DPAppPickerViewController
 
