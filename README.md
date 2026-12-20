@@ -1,23 +1,25 @@
-# DynamicPeninsula（灵动半岛）v1.9.0 — iOS 12 灵动岛风格刘海
+# DynamicPeninsula（灵动半岛）v2.0.0 — iOS 12 灵动岛风格刘海
 
 面向 iPhone 6 / iOS 12.5.7（rootful，arm64，Amethyst + Sileo）的 Theos 插件 + 独立设置 App。
 源码与自动构建：`https://github.com/ZMzwzh/DynamicPeninsula`（公开仓库，GitHub Actions 出包）
 
-## v1.9.0 新增与修复
-- **锁屏刘海变长 + 小锁动画**：锁屏时待机刘海宽度 +26pt（`frameForActivity` 在 `deviceLocked / lockAnimOpen` 时加宽，由 `renderAnimated` 的弹簧动画完成伸长/缩短）；小锁带“从上方落下 + 弹性放大 + 淡入”弹出动画；解锁时切换开锁图标并播放“上跳 + 放大回弹 + 旋转”开锁动画，约 2 秒动画结束后小锁消失、刘海缩短回原长。
-- **App 资源库（右边缘左滑打开）**：`DPAppLibraryView` 全屏覆盖层——模糊暗色背景（UIVisualEffectView Dark + 暗色遮罩）、大标题「App 资源库」与「完成」、搜索框（实时过滤）、双列瀑布流分类卡片（每张卡 3×3 迷你图标 + 分类名 + 超出显示 `+N`；按 `LSApplicationCategoryType` 归类并排序）、点卡片滑入分类详情页（返回按钮/右滑返回）、点 App 图标播放“图标放大铺满 + 资源库淡出”动画后打开 App、卡片与图标按压均有 iOS 18 风格回弹。进入动画为背景淡入 + 整体轻微缩放 + 卡片依次弹出。右上角「完成」、任意处右滑或打开 App 均可关闭；支持横竖屏重新布局。触发区为屏幕右边缘 28pt 透明热区（`UIScreenEdgePanGestureRecognizer`），开关 `appLibrary`。
-- **桌面删除 App 三选一**：hook `SBAlertItemsController -activateAlertItem:`，遇到 `SBDeleteIconAlertItem` 类弹框时接管，弹出「删除“XXX”？—— 从主屏幕移除（保留在 App 资源库）/ 删除 App / 取消」。从主屏幕移除走 `SBIconController removeIcon:compactFolder:`（回退 `removeIcon:` / `SBIconModel removeIcon:` / `removeIconForIdentifier:`）；删除 App 走 `LSApplicationWorkspace uninstallApplication:withOptions:`（回退 `uninstallApplication:completionHandler:` / `SBIconController uninstallIcon:animate:`）。开关 `deletePrompt`。
-- **手电筒检测重写（根因修复）**：查阅 iOS 12.1.2 `SBUIFlashlightController` 头文件确认该版本**没有 `isOn`**，只有 `level`（0=关，1/2/3=低/中/高）与私有 `_setFlashlightLevel:(float)`。`readFlashlightOn:fraction:` 综合三路来源：① `SBUIFlashlightController level` + KVC 取 `_flashlight`（AVFlashlight）的 `flashlightLevel` 连续亮度；② 独立 `AVFlashlight`；③ `AVCaptureDevice torchActive/torchLevel` 兜底。每 0.3s 轮询 + hooks（`_turnPowerOn`/`_turnPowerOff`/`setLevel:`/`turnFlashlightOnForReason:`/`turnFlashlightOffForReason:`）。检测到打开即竖直展开手电筒面板（300×152）可拖动调亮度；调光优先 `_setFlashlightLevel:` 连续无级，其次 `AVFlashlight setFlashlightLevel:error:`/`setFlashlightLevel:`，再退离散 `setLevel:`（1–3，不再误用 0=关闭）与 AVCaptureDevice。
-- **低电量模式 / 低电量提示**：新增 `DPActivityNotice` 临时提示胶囊（图标 + 文字，自动到期）。监听 `NSProcessInfoPowerStateDidChangeNotification` + 轮询 `lowPowerModeEnabled`：开启提示「低电量模式已开启」（黄色闪电），关闭提示「低电量模式已关闭」（绿色）；电量跌破 20% 提示「电量低于 20%，请及时充电」，回升提示「电量已恢复正常」。
-- **录屏检测加强与倒计时同步**：ReplayKit 在 SpringBoard 中延迟加载，改为拿到 `RPScreenRecorder` 后用 runtime 动态替换 IMP，hook `startRecordingWithMicrophoneEnabled:windowToRecord:systemRecording:handler:`、`startRecordingWithHandler:`、`startRecordingWithMicrophoneEnabled:handler:`、`startRecordingWithMicrophoneEnabled:cameraEnabled:streamingEnabled:captureEnabled:handler:` 以及全部 stop 方法。收到开始录屏请求（系统 3-2-1 倒计时开始）时岛上同步开始倒计时；`isRecording` 真变 YES 时把计时起点对齐此刻即 00:00 开始计时；未捕获到 start 时直接从 00:00 开始（不再补一个滞后的倒计时）。录屏胶囊轻点改为展开面板（含「停止录制」按钮），在面板里点按钮结束；轮询每 0.3s 一次并兼顾 `RPSystemRecordingIndicatorWindow`。
-- **通知位置彻底修复**：灵动半岛接管的通知（全开或白名单命中）不再调用系统横幅的 `%orig`，系统顶部横幅被抑制，只在刘海下方显示悬浮卡片（y = 半岛厚度 + 6pt，带阴影，点卡片打开对应 App，5 秒收回）；未被接管的系统横幅在 `observer:addBulletin:forFeed:playLightsAndSirens:withReply:` 之后以及每次 tick（1.2s）调用 `repositionSystemBanners`，运行时查找类名/根控制器名含 “Banner” 的系统横幅窗口并把其根视图整体下移 `半岛厚度 + 6pt`。
+## v2.0.0 改动
+1. **暂停后关闭音乐 App 自动清除暂停胶囊**：`SBMainWorkspace` hook 新增「回到前台」与「进程结束」通知；暂停状态下离开音乐 App 1.2 秒仍未恢复播放/未回到 App → `clearMusicState`（并抑制这条旧歌的暂停元数据重新出现，除非重新播放或重新打开音乐 App）。
+2. **手电筒检测加强**：启动时 `dlopen` SpringBoardUI 并用 runtime `method_setImplementation` 再挂一遍 `SBUIFlashlightController` 的 `_turnPowerOn/_turnPowerOff/setLevel:/turnFlashlightOnForReason:/turnFlashlightOffForReason:`（不再依赖 Logos 加载时机）；轮询 `level`（方法或 KVC）、`_flashlight`(AVFlashlight) `flashlightLevel`、独立 `AVFlashlight`、`AVCaptureDevice` 四路来源；调光优先私有 `_setFlashlightLevel:` 连续无级。检测到打开即竖直展开手电筒面板。诊断数据每 3 秒写入 `/var/mobile/Library/Caches/DynamicPeninsula/diag.plist`，可在「可上岛内容」页查看。
+3. **低电量模式提示**：同时监听 `NSProcessInfoPowerStateDidChangeNotification`、Darwin `com.apple.system.lowpowermode`（`notify_register_dispatch` + `notify_get_state` 兜底）与 `NSProcessInfo.lowPowerModeEnabled`；开启/关闭弹出提示胶囊。电量 20% 进出提示保留。
+4. **App 资源库（桌面最右页继续左滑打开）**：运行时找到主屏幕 `SBIconScrollView` 并添加同时识别的 `UIPanGestureRecognizer`；仅当手势开始时已在最后一页（`contentOffset.x ≥ maxX − 8`）且继续向左滑 >55pt 时打开资源库（与负一屏左右呼应）；保留右边缘热区作为备用入口。App 资源库内右滑关闭、点 App 图标放大淡出并打开。
+5. **桌面删除 App 二选一**：改为 hook SpringBoardUI 的 `_SBAlertController -addAction:`（iOS 10+ 删除确认弹框路径，已移除 v1.9 无效的 `SBAlertItemsController` 拦截）；检测到 `alertItem` 为 `SBDeleteIconAlertItem` 时追加「从主屏幕移除（保留在 App 资源库）」UIAlertAction，调用 `SBIconController removeIcon:compactFolder:` 系列回退，与系统「删除 App」「取消」并列。
+6. **设置页新增「查看所有可上岛内容」**：桌面 App 新增 `DPCapabilitiesViewController`：① 全部可上岛功能一览（21 项，含每项当前 已开启/已关闭 状态与说明）；② 按应用通知上岛当前名单（白名单模式列出已选应用与真实图标）；③ 实时检测（手电筒检测明细、低电量模式、录屏、音乐状态，每 3 秒刷新）。
+7. **通知上岛应用选择器显示真实图标**：插件收到 `com.qwenwork.dynamicpeninsula.dumpicons` 后用 `_applicationIconImageForBundleIdentifier:format:scale:` 导出所有已安装 App 图标 PNG 到 `/var/mobile/Library/Caches/DynamicPeninsula/Icons/<bid>.png`，完成后 `notify_post ...iconsready`；桌面 App 选择页用真实图标（46pt 圆角缩略图），未导出前回退彩色首字母块并自动刷新。
+8. **Siri 跑马灯重做（低开销渐变）**：去掉 8 个径向光团与 3 层亮边共 11 个图层；改为 4 个静态 conic 环（柔光宽环 A/B + 亮线细环 A/B）：旋转仅动 transform、A/B 两套错位色卡 opacity 交叉淡化 2.4s，实现整圈颜色在青→蓝→紫→粉→橙→琥珀→薄荷间流动渐变；GPU 合成、不重绘渐变。
+9. **音量条重做（iOS 18 风格）**：56×206pt 圆角 28 半透明深色竖向胶囊，位于屏幕左侧 16pt、垂直居中（跟随横竖屏 stage 重新布局）；内部白色圆角填充条自底部向上生长（0.32s 弹簧），底部居中 18pt 小喇叭图标（静音时变灰）；出现 0.86→1 弹性放大淡入，1.5 秒后缩小淡出。
+10. **iOS 18 风格桌面图标按压动画**：runtime hook `SBIconView` 的 `touchesBegan/Ended/Cancelled`（仅替换 SBIconView 自身方法，避免误改 UIView）：按下 0.14s 缩到 0.88，松手 0.46s 弹簧 0.90→1.06→0.98→1.0 回弹；纯图层动画不改 model transform。开关 `iconPress`。
+11. **锁屏刘海更明显变长**：锁屏待机宽度增量从 26pt 提升到 **64pt**（162→226），弹簧动画伸长/缩短；解锁开锁动画 1.6 秒结束后小锁消失并恢复原长。
 
-## 保留功能（v1.8）
-通知悬浮卡片与按应用白名单（`notifAllApps` / `notifApps` + 桌面 App 选择器）、音乐封面“吸入刘海”动画、原地更新修复放歌闪烁/变小/卡顿、展开面板点封面进播放软件、展开阴影、Siri 跑马灯（8 光团 + 三层亮边）、半岛长度/厚度可调、空闲长按不弹计时面板、充电提示约 4 秒收回、桌面 App「应用」按钮直接写全局 plist、手动旋转舞台横屏无黑块等。
+## 已核对（构建产物）
+- CI：首次失败仅为旧声明 `siriEdgePathInBounds:inset:radius:` 未实现，删除后 run 50597167256 构建成功。
+- 解包校验：`DynamicPeninsula.dylib` 333,296 字节（arm64 Mach-O dylib，带 `LC_CODE_SIGNATURE`，最低 iOS 12.0），含 `com.apple.system.lowpowermode` / `dumpicons` / `iconsready` / `dpIconPress` / `decorateDeleteAlertController` / `handleAppTerminated` / `_SBAlertController` 等；`DynamicPeninsulaPrefs` 108,560 字节（含 `iconPress`、「查看所有可上岛内容」「可上岛内容」「手电筒检测」）；PreferenceLoader plist 3,956 字节（含 `iconPress`/`appLibrary`/`deletePrompt`/`notifAllApps`）；control Version 2.0.0。
+- **未上机实测**：以上仅为编译、签名与包结构/字符串校验。若某项真机行为仍不符，请打开桌面 App →「查看所有可上岛内容」→ 最下方「实时检测」看手电筒/低电量模式等状态并把显示内容告诉我。
 
-## 结构
-- `Tweak.x` — `SpringBoard`、`SBMainWorkspace`、`SBBulletinBannerController`（接管/下移）、`SBAlertItemsController`（删除三选一）、`SBUIFlashlightController`、`SBAssistantController`、`SBRingerHUDController`、`VolumeControl` hooks。
-- `DIIsland.h/.m` — 主界面、几何、旋转 stage、手势、活动/圆点、Siri 流光、阴影、音量 HUD、MediaRemote/歌词/CallKit/MobileTimer/ReplayKit（runtime 动态 hook）/手电筒/静音/锁屏/电量/低电量模式提示/通知白名单/App 资源库/删除弹框。
-- `PrefsApp/` — 独立设置 App。
-- `layout/.../DynamicPeninsula.plist` — 注入过滤与 PreferenceLoader 设置面板。
-- `.github/workflows/build.yml` — GitHub Actions 构建并打包 `.deb`。
+## 安装
+Filza 安装 `com.qwenwork.dynamicpeninsula_2.0.0_iphoneos-arm.deb` 覆盖旧版 → 自动注销 SpringBoard → 桌面出现「灵动半岛」图标（若暂未出现再注销一次）。
