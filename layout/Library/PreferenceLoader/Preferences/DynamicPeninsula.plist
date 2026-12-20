@@ -209,7 +209,19 @@
 				<key>cell</key>
 				<string>PSSwitchCell</string>
 				<key>label</key>
-				<string>App 资源库（屏幕右边缘向左滑打开）</string>
+				<string>桌面图标按压缩放动画（iOS 18 风格）</string>
+				<key>key</key>
+				<string>iconPress</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>App 资源库（桌面最右页继续左滑打开）</string>
 				<key>key</key>
 				<string>appLibrary</string>
 				<key>defaults</key>

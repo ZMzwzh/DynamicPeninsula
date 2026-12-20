@@ -25,6 +25,11 @@ static UILabel *gPickAppsLabel = nil;
 @property (nonatomic, strong) NSMutableSet *chosen;
 @end
 
+@interface DPCapabilitiesViewController : UITableViewController
+@property (nonatomic, strong) NSArray *sections;
+@property (nonatomic, strong) NSTimer *refreshTimer;
+@end
+
 @interface DPSettingsViewController : UIViewController
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UIView *card;
@@ -33,6 +38,7 @@ static UILabel *gPickAppsLabel = nil;
 - (void)applyTapped;
 - (void)openAppPicker;
 - (void)refreshNotifRows;
+- (void)openCapabilities;
 @end
 
 static void dpRefreshApplyUI(void);
@@ -144,6 +150,36 @@ static void dpRefreshApplyUI(void) {
 
 static UIColor *dpCardColor(void) { return [UIColor whiteColor]; }
 static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:1.0]; }
+
+// 真实应用图标：由 SpringBoard 中的插件导出到共享缓存目录 /var/mobile/Library/Caches/DynamicPeninsula/Icons
+static NSString *const kDPIconDir = @"/var/mobile/Library/Caches/DynamicPeninsula/Icons";
+static NSMutableDictionary *gIconCache = nil;
+static UIImage *dpThumbFromImage(UIImage *src, CGFloat side) {
+    if (!src) return nil;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), NO, 0.0);
+    UIBezierPath *clip = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, side, side) cornerRadius:side * 0.225];
+    [clip addClip];
+    [src drawInRect:CGRectMake(0, 0, side, side)];
+    UIImage *thumb = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return thumb;
+}
+static UIImage *dpCachedAppIcon(NSString *bid, CGFloat side) {
+    if (bid.length == 0) return nil;
+    if (!gIconCache) gIconCache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%@_%.0f", bid, side];
+    id cached = gIconCache[key];
+    if (cached) return cached == [NSNull null] ? nil : cached;
+    NSString *path = [kDPIconDir stringByAppendingPathComponent:[bid stringByAppendingString:@".png"]];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    UIImage *thumb = nil;
+    if (data.length > 0) {
+        UIImage *src = [[UIImage alloc] initWithData:data scale:2.0];
+        thumb = dpThumbFromImage(src, side);
+    }
+    gIconCache[key] = thumb ?: [NSNull null];
+    return thumb;
+}
 
 @implementation DPSettingsViewController
 
@@ -393,6 +429,7 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
 - (void)buildAppearance {
     [self addSectionTitle:@"外观与尺寸"];
     [self beginCard];
+    [self addDisclosureRow:@"查看所有可上岛内容" detail:@"一览 / 实时检测" action:@selector(openCapabilities)];
     [self addSwitchRow:@"启用灵动半岛" key:@"enabled" def:YES];
     [self addSegmentedRow:@"平时刘海样式" items:@[@"小刘海13", @"宽刘海12", @"悬浮胶囊", @"无"] values:@[@"notch13", @"notch12", @"capsule", @"none"] key:@"idleStyle" def:@"notch13"];
 
@@ -423,13 +460,19 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
 - (void)buildExtras {
     [self addSectionTitle:@"特色效果"];
     [self beginCard];
-    [self addSwitchRow:@"手电筒上岛（半岛伸长，拖动调亮度）" key:@"flashlight" def:YES];
+    [self addSwitchRow:@"手电筒上岛（半岛竖直伸长，拖动调亮度）" key:@"flashlight" def:YES];
     [self addSwitchRow:@"静音拨片提示（铃铛 + 震动）" key:@"ringer" def:YES];
-    [self addSwitchRow:@"音量条替换为 iOS 16 竖向样式" key:@"volumeHUD" def:YES];
-    [self addSwitchRow:@"Siri 跑马灯边缘光效" key:@"siri" def:YES];
-    [self addSwitchRow:@"App 资源库（右边缘左滑打开）" key:@"appLibrary" def:YES];
+    [self addSwitchRow:@"音量条替换为 iOS 18 风格竖向胶囊" key:@"volumeHUD" def:YES];
+    [self addSwitchRow:@"Siri 跑马灯渐变光环（低开销）" key:@"siri" def:YES];
+    [self addSwitchRow:@"桌面图标按压缩放动画（iOS 18 风格）" key:@"iconPress" def:YES];
+    [self addSwitchRow:@"App 资源库（桌面最右页继续左滑打开）" key:@"appLibrary" def:YES];
     [self addSwitchRow:@"桌面删除 App 时询问（移除/删除）" key:@"deletePrompt" def:YES];
     [self endCard];
+}
+
+- (void)openCapabilities {
+    DPCapabilitiesViewController *vc = [[DPCapabilitiesViewController alloc] initWithStyle:UITableViewStyleGrouped];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)buildApply {
@@ -509,7 +552,7 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
     f.numberOfLines = 0;
     f.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
     f.textColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-    f.text = @"手势：轻点活动直接展开（录屏中轻点=展开面板，在面板里点「停止录制」结束）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动）。\n\n锁屏：刘海变长并有动画，小锁弹出；解锁时播放开锁动画，结束后小锁消失、刘海恢复原长。\n\n通知：岛接管时不再弹系统顶部横幅，改为刘海正下方悬浮卡片（带投影，约 5 秒收回，点卡片打开对应 App）；未接管的系统横幅也会被下移到刘海下方。\n\n音乐：展开面板后轻点歌曲封面即可进入正在播放的 App；退出播放软件时封面会“吸入”刘海并闪一下，随后显示播放胶囊。\n\n手电筒：打开后半岛竖直伸长成亮度面板，左右/上下拖动无级调节亮度。低电量模式开启/关闭、电量低于 20% 及恢复时都会有短暂提示胶囊。\n\n录屏：检测到开始录屏时与系统 3-2-1 倒计时同步，倒计时结束后从 00:00 计时；轻点刘海展开后点「停止录制」。\n\nApp 资源库：从屏幕右边缘向左滑打开（模糊背景 + 分类卡片 + 搜索 + 打开 App 缩放动画；右上角「完成」或右滑关闭）。桌面删除 App 时可选择「从主屏幕移除」或「删除 App」。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
+    f.text = @"手势：轻点活动直接展开（录屏中轻点=展开面板，在面板里点「停止录制」结束）；轻点空闲刘海小幅弹一下；有活动时长按展开详情；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点。\n\n锁屏：刘海明显变长（+64pt，有弹性动画）并弹出小锁；解锁时播放开锁动画，结束后小锁消失、刘海缩短回原长。\n\n通知：岛接管时不再弹系统顶部横幅，改为刘海正下方悬浮卡片（带投影，约 5 秒收回，点卡片打开对应 App）；未接管的系统横幅也会被下移到刘海下方。\n\n音乐：暂停后关闭/离开音乐 App 会自动清掉暂停胶囊；展开面板后轻点歌曲封面即可进入正在播放的 App；播放中退出播放软件时封面会“吸入”刘海并闪一下。\n\n手电筒：检测到打开后半岛竖直伸长成亮度面板，左右/上下拖动无级调节亮度。低电量模式开启/关闭、电量跌破/回升 20% 都有短暂提示胶囊。\n\n录屏：与系统 3-2-1 倒计时同步，倒计时结束后从 00:00 计时；轻点刘海展开后点「停止录制」。\n\nApp 资源库：在桌面最右页继续向左滑（或屏幕右边缘向左滑）打开；模糊背景 + 分类卡片 + 搜索 + 打开 App 缩放动画；右上角「完成」或右滑关闭。桌面删除 App 时弹框会多出「从主屏幕移除（保留在 App 资源库）」，与「删除 App」二选一。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
     f.textAlignment = NSTextAlignmentLeft;
     [self.scroll addSubview:f];
     self.y += 430.0;
@@ -607,9 +650,17 @@ static NSArray *dpLoadInstalledApps(void) {
         }
     }
     self.apps = dpLoadInstalledApps();
-    self.tableView.rowHeight = 58.0;
-    self.tableView.separatorInset = UIEdgeInsetsMake(0, 64, 0, 0);
+    self.tableView.rowHeight = 64.0;
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, 72, 0, 0);
     self.tableView.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+    // 请求 SpringBoard 里的插件导出真实应用图标到共享缓存目录；导出完成后自动刷新列表
+    notify_post("com.qwenwork.dynamicpeninsula.dumpicons");
+    __weak DPAppPickerViewController *ws = self;
+    static int readyToken = 0;
+    notify_register_dispatch("com.qwenwork.dynamicpeninsula.iconsready", &readyToken, dispatch_get_main_queue(), ^(int t) {
+        if (gIconCache) [gIconCache removeAllObjects];
+        [ws.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+    });
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -643,7 +694,11 @@ static NSArray *dpLoadInstalledApps(void) {
     NSString *name = app[@"name"];
     cell.textLabel.text = name;
     cell.detailTextLabel.text = bid;
-    cell.imageView.image = dpAvatarForApp(name, bid);
+    UIImage *realIcon = dpCachedAppIcon(bid, 46.0);
+    cell.imageView.image = realIcon ?: dpAvatarForApp(name, bid);
+    cell.imageView.layer.cornerRadius = realIcon ? 10.0 : 9.0;
+    cell.imageView.layer.masksToBounds = YES;
+    cell.imageView.contentMode = UIViewContentModeScaleAspectFill;
     UISwitch *sw = (UISwitch *)cell.accessoryView;
     sw.on = [self.chosen containsObject:bid];
     objc_setAssociatedObject(sw, "dpBid", bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -663,6 +718,185 @@ static NSArray *dpLoadInstalledApps(void) {
     NSArray *arr = [[self.chosen allObjects] sortedArrayUsingSelector:@selector(compare:)];
     dpSetPref(@"notifApps", arr);
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
+}
+
+@end
+
+#pragma mark - 可上岛内容一览 / 实时检测
+
+@implementation DPCapabilitiesViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"可上岛内容";
+    self.tableView.rowHeight = 70.0;
+    self.tableView.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+    [self buildSections];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self buildSections];
+    [self.tableView reloadData];
+    notify_post("com.qwenwork.dynamicpeninsula.dumpicons");
+    if (self.refreshTimer) [self.refreshTimer invalidate];
+    __weak DPCapabilitiesViewController *ws = self;
+    self.refreshTimer = [NSTimer scheduledTimerWithTimeInterval:3.0 repeats:YES block:^(NSTimer *timer) {
+        DPCapabilitiesViewController *ss = ws;
+        if (!ss) return;
+        [ss buildSections];
+        [ss.tableView reloadData];
+    }];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    [self.refreshTimer invalidate];
+    self.refreshTimer = nil;
+}
+
+- (void)buildSections {
+    dpReloadDisk();
+    NSArray *items = @[
+        @[@"音乐播放上岛", @"正在播放 / 暂停时显示歌曲胶囊、封面与律动条", @"music"],
+        @[@"展开显示歌词", @"展开音乐面板显示歌词，点封面进入播放软件", @"lyrics"],
+        @[@"退出播放软件吸入动画", @"播放中上滑退出 App 时封面飞入刘海并闪一下", @"flyin"],
+        @[@"通知消息上岛", @"通知以刘海下方悬浮卡片弹出（点卡片打开对应 App）", @"notifications"],
+        @[@"来电与通话上岛", @"CallKit 来电 / 通话中显示在岛上", @"calls"],
+        @[@"充电提示", @"插电后短暂显示约 4 秒充电提示", @"battery"],
+        @[@"低电量提示", @"电量 ≤20% 持续提示；跌破 / 回升 20% 弹出短暂提示胶囊", @"battery"],
+        @[@"低电量模式提示", @"低电量模式开启 / 关闭时弹出提示胶囊", @"__always"],
+        @[@"系统计时器上岛", @"系统时钟计时器运行时显示在岛上", @"timer"],
+        @[@"录屏上岛", @"与系统 3-2-1 倒计时同步，轻点刘海展开后点「停止录制」", @"recording"],
+        @[@"手电筒上岛", @"打开手电筒时半岛竖直伸长成亮度调节面板", @"flashlight"],
+        @[@"静音拨片提示", @"拨动静音键时胶囊变大显示铃铛并震动", @"ringer"],
+        @[@"iOS 18 风格音量条", @"按音量键时在屏幕左侧居中显示竖向胶囊音量条", @"volumeHUD"],
+        @[@"按音量键岛回弹", @"音量条出现时刘海轻轻回弹一下", @"__always"],
+        @[@"Siri 跑马灯渐变光环", @"唤出 Siri 时屏幕四周一圈颜色渐变流动（低开销）", @"siri"],
+        @[@"桌面图标按压缩放动画", @"主屏幕 / 文件夹 / Dock 图标按下缩小、松手弹簧回弹", @"iconPress"],
+        @[@"App 资源库", @"桌面最右页继续左滑打开分类资源库（搜索 / 分类 / 缩放打开动画）", @"appLibrary"],
+        @[@"桌面删除 App 询问", @"删除 App 时提供「从主屏幕移除 / 删除 App」选择", @"deletePrompt"],
+        @[@"锁屏刘海伸长与小锁动画", @"锁屏时刘海变长并弹出小锁，解锁动画结束后恢复原长", @"__always"],
+        @[@"半岛尺寸可调", @"桌面 App 内可调半岛长度与厚度", @"__always"],
+        @[@"音乐封面点按跳转", @"展开音乐面板后点歌曲封面进入正在播放的软件", @"__always"]
+    ];
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSArray *it in items) {
+        NSString *key = it[2];
+        BOOL always = [key isEqualToString:@"__always"];
+        BOOL on = always ? YES : dpBool(key, YES);
+        [rows addObject:@{ @"title": it[0], @"sub": it[1], @"status": (always ? @"始终开启" : (on ? @"已开启" : @"已关闭")), @"on": @(on) }];
+    }
+
+    NSMutableArray *notifRows = [NSMutableArray array];
+    BOOL notifOn = dpBool(@"notifications", YES);
+    BOOL all = dpBool(@"notifAllApps", YES);
+    if (!notifOn) {
+        [notifRows addObject:@{ @"title": @"通知上岛已关闭", @"sub": @"到「上岛内容」打开「通知消息上岛」", @"status": @"", @"on": @NO }];
+    } else if (all) {
+        [notifRows addObject:@{ @"title": @"所有应用", @"sub": @"任意 App 的通知都会上岛显示为刘海下方卡片", @"status": @"已开启", @"on": @YES }];
+    } else {
+        id appsObj = dpDiskValue(@"notifApps");
+        NSArray *apps = [appsObj isKindOfClass:[NSArray class]] ? appsObj : @[];
+        if (apps.count == 0) {
+            [notifRows addObject:@{ @"title": @"未选择应用", @"sub": @"在「按应用开启通知上岛」里勾选要上岛的应用", @"status": @"", @"on": @NO }];
+        } else {
+            static NSDictionary *nameMap = nil;
+            static dispatch_once_t nameOnce;
+            dispatch_once(&nameOnce, ^{
+                NSMutableDictionary *d = [NSMutableDictionary dictionary];
+                for (NSDictionary *a in dpLoadInstalledApps()) {
+                    if (a[@"id"] && a[@"name"]) d[a[@"id"]] = a[@"name"];
+                }
+                nameMap = [d copy];
+            });
+            for (NSString *bid in apps) {
+                if (![bid isKindOfClass:[NSString class]]) continue;
+                NSString *nm = nameMap[bid] ?: bid;
+                [notifRows addObject:@{ @"title": nm, @"sub": bid, @"status": @"会上岛", @"on": @YES, @"bid": bid }];
+            }
+        }
+    }
+
+    NSDictionary *diag = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/Caches/DynamicPeninsula/diag.plist"];
+    NSString *torchDetail = @"暂无数据（插件未运行或尚未写入）";
+    NSString *lpDetail = @"暂无数据";
+    NSString *recDetail = @"暂无数据";
+    NSString *musicDetail = @"暂无数据";
+    if ([diag isKindOfClass:[NSDictionary class]]) {
+        torchDetail = [NSString stringWithFormat:@"岛上=%@ · SB level=%@ · AVFlashlight=%@ · 类=%@ · AVCapture=%@",
+                       [diag[@"torchOn"] boolValue] ? @"亮" : @"灭",
+                       diag[@"sbLevel"] ?: @"?", diag[@"flashLevel"] ?: @"?",
+                       [diag[@"torchClassOK"] boolValue] ? @"有" : @"无",
+                       [diag[@"captureActive"] boolValue] ? @"是" : @"否"];
+        lpDetail = [diag[@"lowPower"] boolValue] ? @"当前状态：低电量模式已开启" : @"当前状态：低电量模式未开启";
+        BOOL rec = [diag[@"recording"] boolValue];
+        BOOL pend = [diag[@"recPending"] boolValue];
+        recDetail = rec ? (pend ? @"当前状态：录屏倒计时中" : @"当前状态：正在录屏") : @"当前状态：未在录屏";
+        NSString *mt = diag[@"musicTitle"] ?: @"";
+        BOOL mp = [diag[@"musicPlaying"] boolValue];
+        if (mp) musicDetail = [NSString stringWithFormat:@"正在播放：%@", mt];
+        else if (mt.length) musicDetail = [NSString stringWithFormat:@"已暂停：%@", mt];
+        else musicDetail = @"当前没有音乐上岛";
+    }
+    NSArray *liveRows = @[
+        @{ @"title": @"手电筒检测", @"sub": torchDetail, @"status": @"", @"on": @NO },
+        @{ @"title": @"低电量模式", @"sub": lpDetail, @"status": @"", @"on": @NO },
+        @{ @"title": @"录屏检测", @"sub": recDetail, @"status": @"", @"on": @NO },
+        @{ @"title": @"音乐状态", @"sub": musicDetail, @"status": @"", @"on": @NO }
+    ];
+    self.sections = @[
+        @{ @"title": @"可上岛内容一览（由上方开关控制）", @"rows": rows },
+        @{ @"title": @"按应用通知上岛（当前名单）", @"rows": notifRows },
+        @{ @"title": @"实时检测（每 3 秒刷新）", @"rows": liveRows }
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return (NSInteger)self.sections.count;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)[self.sections[(NSUInteger)section][@"rows"] count];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sections[(NSUInteger)section][@"title"];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cid = @"dpCapCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.45 alpha:1.0];
+        cell.detailTextLabel.numberOfLines = 2;
+    }
+    NSDictionary *row = self.sections[(NSUInteger)indexPath.section][@"rows"][(NSUInteger)indexPath.row];
+    cell.textLabel.text = row[@"title"];
+    cell.detailTextLabel.text = row[@"sub"];
+    NSString *bid = row[@"bid"];
+    if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
+        cell.imageView.image = dpCachedAppIcon(bid, 40.0) ?: dpAvatarForApp(row[@"title"] ?: bid, bid);
+    } else {
+        cell.imageView.image = nil;
+    }
+    NSString *status = row[@"status"];
+    if (status.length > 0) {
+        UILabel *l = [[UILabel alloc] init];
+        l.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        l.text = status;
+        [l sizeToFit];
+        BOOL on = [row[@"on"] boolValue];
+        l.textColor = on ? [UIColor colorWithRed:0.0 green:0.52 blue:0.25 alpha:1.0] : [UIColor colorWithWhite:0.62 alpha:1.0];
+        cell.accessoryView = l;
+    } else {
+        cell.accessoryView = nil;
+    }
+    return cell;
 }
 
 @end

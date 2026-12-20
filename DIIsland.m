@@ -1,4 +1,4 @@
-// DynamicPeninsula (灵动半岛) v1.9.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
+// DynamicPeninsula (灵动半岛) v2.0.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
 // Injected into SpringBoard. All private APIs are resolved dynamically and guarded.
 
 #import "DIIsland.h"
@@ -702,6 +702,21 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL appLibraryBuilt;
 @property (nonatomic, strong) NSArray *appLibEntries;
 @property (nonatomic, copy) NSString *lastBulletinSection;
+@property (nonatomic, strong) UIPanGestureRecognizer *appLibHomePan;
+@property (nonatomic, weak) UIScrollView *homeScrollView;
+@property (nonatomic, assign) BOOL homePanAtLastPage;
+
+// v2.0 additions
+@property (nonatomic, assign) int lowPowerNotifyToken;
+@property (nonatomic, assign) BOOL lowPowerNotifyValid;
+@property (nonatomic, copy) NSString *musicPausedBid;
+@property (nonatomic, assign) NSTimeInterval musicPausedLeaveAt;
+@property (nonatomic, copy) NSString *musicSuppressedTitle;
+@property (nonatomic, assign) NSTimeInterval musicSuppressedUntil;
+@property (nonatomic, assign) NSInteger diagSbLevel;
+@property (nonatomic, assign) CGFloat diagFlashLevel;
+@property (nonatomic, assign) BOOL diagTorchClassOK;
+@property (nonatomic, assign) BOOL diagCaptureActive;
 
 // root / layout (manual rotation: fixed portrait window + rotated stage view -> no black blocks)
 @property (nonatomic, strong) DPRootViewController *rootVC;
@@ -714,6 +729,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL prefSiri;
 @property (nonatomic, assign) BOOL prefAppLibrary;
 @property (nonatomic, assign) BOOL prefDeletePrompt;
+@property (nonatomic, assign) BOOL prefIconPress;
 @property (nonatomic, assign) BOOL siriActive;
 @property (nonatomic, strong) UIView *siriGlow;
 @property (nonatomic, strong) CAGradientLayer *siriGradient;
@@ -721,6 +737,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, strong) CAGradientLayer *siriRim;
 @property (nonatomic, strong) CAGradientLayer *siriRimGlow;
 @property (nonatomic, strong) CAGradientLayer *siriRimGlowOuter;
+@property (nonatomic, strong) NSArray *siriRings;
 
 // flashlight (torch)
 @property (nonatomic, assign) BOOL torchOn;
@@ -902,7 +919,22 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)presentDeleteChoiceForApp:(NSString *)name bundleID:(NSString *)bid icon:(id)icon;
 - (void)uninstallAppWithBundleID:(NSString *)bid icon:(id)icon;
 - (BOOL)removeIconFromHomeScreen:(id)icon bundleID:(NSString *)bid;
+- (void)removeIconFromHomeScreenForAlert:(id)icon bundleID:(NSString *)bid;
 - (void)onAppLibEdgePan:(UIScreenEdgePanGestureRecognizer *)recognizer;
+- (void)clearMusicState;
+- (void)handleAppDidBecomeForeground:(NSString *)bundleID;
+- (void)handleAppTerminated:(NSString *)bundleID;
+- (void)decorateDeleteAlertController:(id)controller;
+- (void)setupHomeScrollHook;
+- (UIScrollView *)findHomeScrollView;
+- (UIScrollView *)findIconScrollIn:(UIView *)v depth:(int)depth;
+- (void)onHomeScreenPan:(UIPanGestureRecognizer *)recognizer;
+- (void)setupCachesAndObservers;
+- (void)dumpIconsToCache;
+- (void)writeDiagFile;
+- (void)layoutVolumeHUD;
+- (void)dpIconPressDown:(UIView *)iconView;
+- (void)dpIconPressUp:(UIView *)iconView;
 @end
 
 // ReplayKit.framework 在 SpringBoard 里是延迟加载的（首次用到录屏时才加载），静态 Logos hook 可能挂不上，
@@ -973,6 +1005,90 @@ static void dpInstallRecorderHooks(id rec) {
     }
 }
 
+// ---------------------------------------------------------------- v2.0 runtime hooks
+static Method dpOwnMethod(Class c, const char *name) {
+    if (!c) return NULL;
+    unsigned int n = 0;
+    Method *list = class_copyMethodList(c, &n);
+    Method found = NULL;
+    SEL want = sel_registerName(name);
+    for (unsigned int i = 0; i < n; i++) {
+        if (method_getName(list[i]) == want || sel_isEqual(method_getName(list[i]), want)) { found = list[i]; break; }
+    }
+    if (list) free(list);
+    return found;
+}
+
+// flashlight (SBUIFlashlightController in SpringBoardUI) — attach even if Logos missed the class
+static void (*dpOrigT_On)(id, SEL) = NULL;
+static void (*dpOrigT_Off)(id, SEL) = NULL;
+static void (*dpOrigT_OnR)(id, SEL, id) = NULL;
+static void (*dpOrigT_OffR)(id, SEL, id) = NULL;
+static void (*dpOrigT_Level)(id, SEL, unsigned long long) = NULL;
+static void dpHookT_On(id s, SEL c) { if (dpOrigT_On) dpOrigT_On(s, c); [[DIIsland shared] handleTorchPowerChanged:YES]; }
+static void dpHookT_Off(id s, SEL c) { if (dpOrigT_Off) dpOrigT_Off(s, c); [[DIIsland shared] handleTorchPowerChanged:NO]; }
+static void dpHookT_OnR(id s, SEL c, id r) { if (dpOrigT_OnR) dpOrigT_OnR(s, c, r); [[DIIsland shared] handleTorchPowerChanged:YES]; }
+static void dpHookT_OffR(id s, SEL c, id r) { if (dpOrigT_OffR) dpOrigT_OffR(s, c, r); [[DIIsland shared] handleTorchPowerChanged:NO]; }
+static void dpHookT_Level(id s, SEL c, unsigned long long lv) { if (dpOrigT_Level) dpOrigT_Level(s, c, lv); [[DIIsland shared] handleTorchLevelChanged:lv]; }
+static void dpInstallTorchHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    Class c = NSClassFromString(@"SBUIFlashlightController");
+    if (!c) {
+        dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY);
+        c = NSClassFromString(@"SBUIFlashlightController");
+    }
+    if (!c) return;
+    done = YES;
+    Method m;
+    if ((m = dpOwnMethod(c, "_turnPowerOn"))) dpOrigT_On = (void *)method_setImplementation(m, (IMP)dpHookT_On);
+    if ((m = dpOwnMethod(c, "_turnPowerOff"))) dpOrigT_Off = (void *)method_setImplementation(m, (IMP)dpHookT_Off);
+    if ((m = dpOwnMethod(c, "turnFlashlightOnForReason:"))) dpOrigT_OnR = (void *)method_setImplementation(m, (IMP)dpHookT_OnR);
+    if ((m = dpOwnMethod(c, "turnFlashlightOffForReason:"))) dpOrigT_OffR = (void *)method_setImplementation(m, (IMP)dpHookT_OffR);
+    if ((m = dpOwnMethod(c, "setLevel:"))) dpOrigT_Level = (void *)method_setImplementation(m, (IMP)dpHookT_Level);
+}
+
+// delete-app alert (_SBAlertController in SpringBoardUI): add our "从主屏幕移除" action next to system delete
+static void (*dpOrigAlertAddAction)(id, SEL, id) = NULL;
+static void dpHookAlertAddAction(id s, SEL c, id action) {
+    if (dpOrigAlertAddAction) dpOrigAlertAddAction(s, c, action);
+    [[DIIsland shared] decorateDeleteAlertController:s];
+}
+static void dpInstallAlertHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    Class c = NSClassFromString(@"_SBAlertController");
+    if (!c) {
+        dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY);
+        c = NSClassFromString(@"_SBAlertController");
+    }
+    if (!c) return;
+    done = YES;
+    Method m = dpOwnMethod(c, "addAction:");
+    if (m) dpOrigAlertAddAction = (void *)method_setImplementation(m, (IMP)dpHookAlertAddAction);
+}
+
+// iOS 18-style squishy press on home screen / folder / dock icons (SBIconView touches)
+static void (*dpOrigIconTB)(id, SEL, id, id) = NULL;
+static void (*dpOrigIconTE)(id, SEL, id, id) = NULL;
+static void (*dpOrigIconTC)(id, SEL, id, id) = NULL;
+static void dpHookIconTB(id s, SEL c, id t, id e) { if (dpOrigIconTB) dpOrigIconTB(s, c, t, e); [[DIIsland shared] iconViewPressDown:s]; }
+static void dpHookIconTE(id s, SEL c, id t, id e) { if (dpOrigIconTE) dpOrigIconTE(s, c, t, e); [[DIIsland shared] iconViewPressUp:s]; }
+static void dpHookIconTC(id s, SEL c, id t, id e) { if (dpOrigIconTC) dpOrigIconTC(s, c, t, e); [[DIIsland shared] iconViewPressUp:s]; }
+static void dpInstallIconPressHooks(void) {
+    static BOOL done = NO;
+    if (done) return;
+    Class c = NSClassFromString(@"SBIconView");
+    if (!c) return;
+    done = YES;
+    Method m;
+    if ((m = dpOwnMethod(c, "touchesBegan:withEvent:"))) dpOrigIconTB = (void *)method_setImplementation(m, (IMP)dpHookIconTB);
+    if ((m = dpOwnMethod(c, "touchesEnded:withEvent:"))) dpOrigIconTE = (void *)method_setImplementation(m, (IMP)dpHookIconTE);
+    if ((m = dpOwnMethod(c, "touchesCancelled:withEvent:"))) dpOrigIconTC = (void *)method_setImplementation(m, (IMP)dpHookIconTC);
+}
+
+static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name, NSString *category));
+
 @implementation DIIsland
 
 + (instancetype)shared {
@@ -995,6 +1111,7 @@ static void dpInstallRecorderHooks(id rec) {
         _prefEqColor = @"pink";
         _prefAppLibrary = YES;
         _prefDeletePrompt = YES;
+        _prefIconPress = YES;
         _noticeGlyph = DPGlyphBolt;
         _timerState = 0;
         _batteryLevel = -1.0f;
@@ -1032,9 +1149,33 @@ static void dpInstallRecorderHooks(id rec) {
     });
     self.ticker = [NSTimer timerWithTimeInterval:0.3 target:self selector:@selector(onTick) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.ticker forMode:NSRunLoopCommonModes];
+    dpInstallTorchHooks();
+    dpInstallAlertHooks();
+    dpInstallIconPressHooks();
+    [self setupHomeScrollHook];
+    [self setupCachesAndObservers];
     [self updateStageOrientation];
     self.needsRender = YES;
     [self renderAnimated:NO];
+}
+
+// 缓存目录 + App 图标导出请求 + 低电量模式 Darwin 状态
+- (void)setupCachesAndObservers {
+    NSString *cache = @"/var/mobile/Library/Caches/DynamicPeninsula";
+    [[NSFileManager defaultManager] createDirectoryAtPath:[cache stringByAppendingPathComponent:@"Icons"] withIntermediateDirectories:YES attributes:nil error:nil];
+    static int dumpToken = 0;
+    notify_register_dispatch("com.qwenwork.dynamicpeninsula.dumpicons", &dumpToken, dispatch_get_main_queue(), ^(int t) {
+        [[DIIsland shared] dumpIconsToCache];
+    });
+    static int lpToken = 0;
+    int tok = 0;
+    if (notify_register_dispatch("com.apple.system.lowpowermode", &tok, dispatch_get_main_queue(), ^(int t) {
+        [[DIIsland shared] handleLowPowerModeIfChanged];
+    }) == NOTIFY_STATUS_OK) {
+        self.lowPowerNotifyToken = tok;
+        self.lowPowerNotifyValid = YES;
+    }
+    (void)lpToken;
 }
 
 // ---------------------------------------------------------------- prefs
@@ -1062,6 +1203,7 @@ static void dpInstallRecorderHooks(id rec) {
     BOOL si = dpBoolIn(pd, @"siri", YES);
     BOOL al = dpBoolIn(pd, @"appLibrary", YES);
     BOOL dp = dpBoolIn(pd, @"deletePrompt", YES);
+    BOOL ip = dpBoolIn(pd, @"iconPress", YES);
     NSString *eq = dpStringIn(pd, @"eqColor", @"pink");
     NSString *st = dpStringIn(pd, @"idleStyle", @"notch13");
     NSInteger style = DPIdleStyleNotch13;
@@ -1092,7 +1234,7 @@ static void dpInstallRecorderHooks(id rec) {
                    (ba != self.prefBattery) || (ti != self.prefTimer) || (rc != self.prefRecording) ||
                    (fi != self.prefFlyIn) || (fl != self.prefFlashlight) || (ri != self.prefRinger) ||
                    (vh != self.prefVolumeHUD) || (ly != self.prefLyrics) || (si != self.prefSiri) ||
-                   (al != self.prefAppLibrary) || (dp != self.prefDeletePrompt) ||
+                   (al != self.prefAppLibrary) || (dp != self.prefDeletePrompt) || (ip != self.prefIconPress) ||
                    ![eq isEqualToString:self.prefEqColor ?: @""] ||
                    (legacyCapsuleW != self.prefCompactWidth) || (ac != self.prefAutoCollapse) ||
                    (cw != self.prefIdleWidth) || (ih != self.prefIdleHeight);
@@ -1114,6 +1256,7 @@ static void dpInstallRecorderHooks(id rec) {
     self.prefSiri = si;
     self.prefAppLibrary = al;
     self.prefDeletePrompt = dp;
+    self.prefIconPress = ip;
     self.prefEqColor = eq;
     self.prefCompactWidth = legacyCapsuleW;
     self.prefAutoCollapse = ac;
@@ -1249,6 +1392,7 @@ static void dpInstallRecorderHooks(id rec) {
     self.stage.transform = CGAffineTransformMakeRotation(angle);
     [CATransaction commit];
     [self layoutSiriGlow];
+    [self layoutVolumeHUD];
     if (fabs(sz.width - self.layoutSize.width) > 1.0 || fabs(sz.height - self.layoutSize.height) > 1.0) {
         self.layoutSize = sz;
         self.renderKey = nil;
@@ -1301,6 +1445,8 @@ static void dpInstallRecorderHooks(id rec) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    // 桌面图标滚动视图上的 App 资源库横滑手势：始终接收触摸（不能被子视图过滤）
+    if (gestureRecognizer == self.appLibHomePan) return YES;
     // 子视图自己的点击手势（如展开面板里的歌曲封面）始终可响应
     if (gestureRecognizer.view != self.island && [gestureRecognizer isKindOfClass:[UITapGestureRecognizer class]]) return YES;
     UIView *v = touch.view;
@@ -1462,8 +1608,8 @@ static void dpInstallRecorderHooks(id rec) {
         return CGRectMake(0.0, 0.0, screenW, h);
     }
     if (activity == DPActivityNone) {
-        // 锁屏时刘海变长一点（有锁/开锁动画期间），解锁动画结束后恢复原长
-        CGFloat lockBump = (self.deviceLocked || self.lockAnimOpen) ? 26.0 : 0.0;
+        // 锁屏时刘海明显变长（有锁/开锁动画期间），解锁动画结束后恢复原长
+        CGFloat lockBump = (self.deviceLocked || self.lockAnimOpen) ? 64.0 : 0.0;
         if (self.prefIdleStyle == DPIdleStyleNone) {
             CGFloat w = self.prefIdleWidth + lockBump;
             if (w > screenW - 24.0) w = screenW - 24.0;
@@ -2705,13 +2851,86 @@ static NSString *dpSigPrefix(NSString *sig) {
 }
 
 // ---------------------------------------------------------------- fly-in (app disappears to island)
+// 清空音乐状态（暂停后关闭音乐 App / 长时间无媒体信息时调用）
+- (void)clearMusicState {
+    void (^work)(void) = ^{
+        BOOL had = (self.musicTitle.length > 0) || (self.musicArt != nil) || self.musicPlaying;
+        if (self.musicTitle.length > 0) {
+            // 抑制这条旧歌的暂停信息重新出现（除非再次开始播放或重新打开音乐 App）
+            self.musicSuppressedTitle = self.musicTitle;
+            self.musicSuppressedUntil = [NSDate timeIntervalSinceReferenceDate] + 3600.0;
+        }
+        self.musicTitle = @"";
+        self.musicArtist = @"";
+        self.musicArt = nil;
+        self.musicArtHash = 0;
+        self.musicPlaying = NO;
+        self.musicEmptySince = 0.0;
+        self.musicPausedLeaveAt = 0.0;
+        self.musicPausedBid = nil;
+        self.lyricsLines = nil;
+        self.lyricsKey = nil;
+        self.lyricsFetching = NO;
+        if (self.expanded && self.expandedActivity == DPActivityMusic) {
+            self.expanded = NO;
+            self.expandedActivity = DPActivityNone;
+        }
+        if (had) {
+            self.needsRender = YES;
+            if ([NSThread isMainThread]) [self renderAnimated:YES];
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)handleAppDidBecomeForeground:(NSString *)bundleID {
+    if (!self.started) return;
+    if (bundleID.length == 0) return;
+    if (self.musicBundleID.length > 0 && ![bundleID isEqualToString:self.musicBundleID]) return;
+    // 回到音乐 App：取消“暂停离开后清理”的待执行操作，解除对这首歌的抑制并重新拉取信息
+    self.musicPausedLeaveAt = 0.0;
+    self.musicPausedBid = nil;
+    self.musicSuppressedTitle = nil;
+    self.musicSuppressedUntil = 0.0;
+    [self refreshMedia];
+}
+
+// 音乐 App 进程结束（被上滑杀掉）：暂停状态立即清掉岛上暂停胶囊；播放中清掉后 MediaRemote 也会停
+- (void)handleAppTerminated:(NSString *)bundleID {
+    if (!self.started || bundleID.length == 0) return;
+    if (self.musicBundleID.length == 0 || ![bundleID isEqualToString:self.musicBundleID]) return;
+    if (!self.musicPlaying) {
+        [self clearMusicState];
+    }
+}
+
 - (void)handleAppDidEnterBackground:(NSString *)bundleID {
     if (!self.started) return;
     void (^work)(void) = ^{
-        if (!self.prefEnabled || !self.prefMusic || !self.prefFlyIn) return;
-        if (!self.musicPlaying || self.musicTitle.length == 0) return;
+        if (!self.prefEnabled || !self.prefMusic) return;
+        if (self.musicTitle.length == 0) return;
+        BOOL isMusicApp = (self.musicBundleID.length > 0 && bundleID.length > 0 && [bundleID isEqualToString:self.musicBundleID]);
+        if (!isMusicApp) return;
+        if (!self.musicPlaying) {
+            // 暂停状态下离开音乐 App：等 1.2 秒，如果仍暂停且没有回到 App，就清掉暂停的歌曲胶囊（修复“暂停后关闭软件岛上还在显示”）
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            self.musicPausedLeaveAt = now;
+            self.musicPausedBid = bundleID;
+            __weak DIIsland *ws = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                DIIsland *ss = ws;
+                if (!ss) return;
+                if (ss.musicPlaying) return;
+                if (ss.musicPausedLeaveAt <= 0.0) return;
+                if (ss.musicTitle.length == 0) return;
+                // 若此时已恢复播放 / 已回到音乐 App（musicPausedLeaveAt 被清零）则保留
+                [ss clearMusicState];
+            });
+            return;
+        }
+        if (!self.prefFlyIn) return;
         if (self.activityHidden || self.expanded) return;
-        if (self.musicBundleID.length > 0 && bundleID.length > 0 && ![bundleID isEqualToString:self.musicBundleID]) return;
         [self playFlyInAnimation];
     };
     if ([NSThread isMainThread]) work();
@@ -2890,6 +3109,17 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         }
         title = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
         artist = [artist stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        // 暂停后已关闭音乐 App：抑制这条旧歌的暂停信息再次出现（除非恢复播放或重新打开 App）
+        NSString *suppTitle = nil;
+        NSString *suppArtist = nil;
+        if (title.length > 0 && ss.musicSuppressedTitle.length > 0 &&
+            [title isEqualToString:ss.musicSuppressedTitle] && nowT < ss.musicSuppressedUntil) {
+            suppTitle = title;
+            suppArtist = artist ?: @"";
+            title = @"";
+            artist = @"";
+            art = nil;
+        }
         BOOL clearing = (title.length == 0);
 
         if (![title isEqualToString:ss.musicTitle ?: @""] || ![artist isEqualToString:ss.musicArtist ?: @""]) {
@@ -2946,6 +3176,16 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         void (^apply)(BOOL) = ^(BOOL playing) {
             DIIsland *s2 = weakSelf;
             if (!s2) return;
+            if (playing && suppTitle.length > 0) {
+                // 同一首歌再次播放（如控制中心点播放）：解除抑制并恢复显示
+                s2.musicSuppressedTitle = nil;
+                s2.musicSuppressedUntil = 0.0;
+                s2.musicEmptySince = 0.0;
+                s2.musicTitle = suppTitle;
+                s2.musicArtist = suppArtist ?: @"";
+                if (s2.prefLyrics) [s2 fetchLyricsForTitle:suppTitle artist:suppArtist ?: @""];
+                changed = YES;
+            }
             BOOL p = playing && (s2.musicTitle.length > 0);
             if (p != s2.musicPlaying) {
                 s2.musicPlaying = p;
@@ -3637,6 +3877,8 @@ static NSArray *dpParseLRC(NSString *lrc) {
     BOOL on = NO;
     CGFloat frac = 0.0;
     BOOL have = NO;
+    self.diagSbLevel = 0;
+    self.diagFlashLevel = 0.0;
 
     @try {
         Class c = NSClassFromString(@"SBUIFlashlightController");
@@ -3644,14 +3886,26 @@ static NSArray *dpParseLRC(NSString *lrc) {
             dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY);
             c = NSClassFromString(@"SBUIFlashlightController");
         }
+        self.diagTorchClassOK = (c != nil);
         SEL sh = sel_registerName("sharedInstance");
         if (c && [c respondsToSelector:sh]) {
             id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
             if (inst) {
-                have = YES;
+                unsigned long long lv = 0;
+                BOOL gotLevel = NO;
                 SEL lvSel = sel_registerName("level");
                 if ([inst respondsToSelector:lvSel]) {
-                    unsigned long long lv = ((unsigned long long (*)(id, SEL))objc_msgSend)(inst, lvSel);
+                    lv = ((unsigned long long (*)(id, SEL))objc_msgSend)(inst, lvSel);
+                    gotLevel = YES;
+                } else {
+                    @try {
+                        id v = [inst valueForKey:@"level"];
+                        if ([v respondsToSelector:@selector(unsignedLongLongValue)]) { lv = [v unsignedLongLongValue]; gotLevel = YES; }
+                    } @catch (NSException *e) { gotLevel = NO; }
+                }
+                if (gotLevel) {
+                    have = YES;
+                    self.diagSbLevel = (NSInteger)lv;
                     if (lv > 0) {
                         on = YES;
                         frac = [self fractionForTorchLevel:lv];
@@ -3664,6 +3918,8 @@ static NSArray *dpParseLRC(NSString *lrc) {
                     SEL flSel = sel_registerName("flashlightLevel");
                     if ([af respondsToSelector:flSel]) {
                         float fl = ((float (*)(id, SEL))objc_msgSend)(af, flSel);
+                        have = YES;
+                        self.diagFlashLevel = (CGFloat)fl;
                         if (fl > 0.01f) {
                             on = YES;
                             frac = dpClamp((CGFloat)fl, 0.05, 1.0);
@@ -3673,7 +3929,6 @@ static NSArray *dpParseLRC(NSString *lrc) {
             }
         }
     } @catch (NSException *exception) {
-        have = NO;
     }
 
     // 独立 AVFlashlight 兜底（如果 SB 控制器不可用）
@@ -3684,12 +3939,17 @@ static NSArray *dpParseLRC(NSString *lrc) {
             if (!triedAV) {
                 triedAV = YES;
                 Class fc = NSClassFromString(@"AVFlashlight");
+                if (!fc) {
+                    dlopen("/System/Library/PrivateFrameworks/Celestial.framework/Celestial", RTLD_LAZY);
+                    fc = NSClassFromString(@"AVFlashlight");
+                }
                 if (fc) avFlash = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)((id)fc, sel_registerName("alloc")), sel_registerName("init"));
             }
             SEL flSel = sel_registerName("flashlightLevel");
             if (avFlash && [avFlash respondsToSelector:flSel]) {
                 float fl = ((float (*)(id, SEL))objc_msgSend)(avFlash, flSel);
                 have = YES;
+                self.diagFlashLevel = (CGFloat)fl;
                 if (fl > 0.01f) {
                     on = YES;
                     frac = dpClamp((CGFloat)fl, 0.05, 1.0);
@@ -3700,17 +3960,17 @@ static NSArray *dpParseLRC(NSString *lrc) {
     }
 
     // AVCaptureDevice 兜底 / 补充
-    if (!on) {
-        @try {
-            AVCaptureDevice *dev = [self torchDevice];
-            if (dev && [dev hasTorch] && dev.torchActive) {
-                on = YES;
-                have = YES;
-                float tl = dev.torchLevel;
-                if (tl > 0.0f) frac = dpClamp((CGFloat)tl, 0.05, 1.0);
-            }
-        } @catch (NSException *exception) {
+    self.diagCaptureActive = NO;
+    @try {
+        AVCaptureDevice *dev = [self torchDevice];
+        if (dev && [dev hasTorch] && dev.torchActive) {
+            self.diagCaptureActive = YES;
+            on = YES;
+            have = YES;
+            float tl = dev.torchLevel;
+            if (tl > 0.0f) frac = dpClamp((CGFloat)tl, 0.05, 1.0);
         }
+    } @catch (NSException *exception) {
     }
 
     if (outOn) *outOn = on;
@@ -3984,51 +4244,71 @@ static NSArray *dpParseLRC(NSString *lrc) {
 
 - (void)setupVolumeHUD {
     if (self.volumeHUD) return;
-    CGFloat w = 46.0, h = 150.0;
-    UIView *hud = [[UIView alloc] initWithFrame:CGRectMake(16.0, 64.0, w, h)];
-    hud.backgroundColor = [UIColor colorWithRed:0.07 green:0.07 blue:0.08 alpha:0.92];
-    hud.layer.cornerRadius = w / 2.0;
+    CGFloat w = 56.0, h = 206.0;
+    UIView *hud = [[UIView alloc] initWithFrame:CGRectMake(16.0, 100.0, w, h)];
+    hud.backgroundColor = [UIColor colorWithWhite:0.10 alpha:0.80];
+    hud.layer.cornerRadius = 28.0;
     hud.layer.borderWidth = 0.8;
-    hud.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    hud.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
     hud.clipsToBounds = YES;
     hud.userInteractionEnabled = NO;
     hud.alpha = 0.0;
     hud.hidden = YES;
 
-    DPGlyphView *icon = [[DPGlyphView alloc] initWithFrame:CGRectMake((w - 18.0) / 2.0, 12.0, 18.0, 18.0)];
+    // 逻辑填充区域（只用于尺寸计算，不显示）
+    UIView *track = [[UIView alloc] initWithFrame:CGRectMake(5.0, 5.0, w - 10.0, h - 45.0)];
+    track.hidden = YES;
+    track.userInteractionEnabled = NO;
+    [hud addSubview:track];
+    self.volumeTrack = track;
+
+    // iOS 18 风格：白色圆角填充条从底部向上生长
+    UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(5.0, h - 45.0, w - 10.0, 0.0)];
+    fill.backgroundColor = [UIColor colorWithWhite:0.98 alpha:1.0];
+    fill.layer.cornerRadius = (w - 10.0) / 2.0;
+    fill.userInteractionEnabled = NO;
+    [hud addSubview:fill];
+    self.volumeFill = fill;
+
+    // 底部小喇叭图标
+    DPGlyphView *icon = [[DPGlyphView alloc] initWithFrame:CGRectMake((w - 18.0) / 2.0, h - 30.0, 18.0, 18.0)];
     icon.glyph = DPGlyphSpeaker;
     icon.tint = [UIColor colorWithWhite:0.96 alpha:1.0];
     icon.backgroundColor = [UIColor clearColor];
     [hud addSubview:icon];
     self.volumeIcon = icon;
 
-    UIView *track = [[UIView alloc] initWithFrame:CGRectMake((w - 12.0) / 2.0, 40.0, 12.0, h - 54.0)];
-    track.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-    track.layer.cornerRadius = 6.0;
-    track.clipsToBounds = YES;
-    [hud addSubview:track];
-    self.volumeTrack = track;
-
-    UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(0.0, track.bounds.size.height, 12.0, 0.0)];
-    fill.backgroundColor = [UIColor whiteColor];
-    fill.layer.cornerRadius = 6.0;
-    [track addSubview:fill];
-    self.volumeFill = fill;
-
     [self.stage addSubview:hud];
     self.volumeHUD = hud;
+    [self layoutVolumeHUD];
+}
+
+- (void)layoutVolumeHUD {
+    if (!self.volumeHUD || !self.stage) return;
+    CGFloat W = 56.0, H = 206.0;
+    CGFloat sx = 16.0;
+    CGFloat sy = round((self.stage.bounds.size.height - H) / 2.0);
+    if (sy < 24.0) sy = 24.0;
+    self.volumeHUD.bounds = CGRectMake(0.0, 0.0, W, H);
+    self.volumeHUD.center = CGPointMake(sx + W / 2.0, sy + H / 2.0);
+    self.volumeTrack.frame = CGRectMake(5.0, 5.0, W - 10.0, H - 5.0 - 40.0);
+    self.volumeIcon.frame = CGRectMake((W - 18.0) / 2.0, H - 30.0, 18.0, 18.0);
+    [self updateVolumeFill];
 }
 
 - (void)updateVolumeFill {
-    if (!self.volumeTrack || !self.volumeFill) return;
-    CGFloat th = self.volumeTrack.bounds.size.height;
+    if (!self.volumeHUD || !self.volumeFill) return;
+    CGFloat H = self.volumeHUD.bounds.size.height;
+    CGFloat areaX = 5.0, areaY = 5.0, areaW = self.volumeHUD.bounds.size.width - 10.0, areaH = H - 5.0 - 40.0;
     CGFloat lv = MAX(0.0, MIN(1.0, self.volumeLevel));
-    CGFloat fh = MAX(0.0, th * lv);
-    CGRect fr = CGRectMake(0.0, th - fh, 12.0, fh);
-    [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+    CGFloat fh = MAX(0.0, round(areaH * lv));
+    CGRect fr = CGRectMake(areaX, areaY + (areaH - fh), areaW, fh);
+    self.volumeFill.hidden = (fh < 1.0);
+    [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
         self.volumeFill.frame = fr;
+        self.volumeFill.layer.cornerRadius = MIN(areaW / 2.0, MAX(fh, 1.0) / 2.0);
     } completion:nil];
-    [self.volumeIcon setTint:(lv <= 0.001 ? [UIColor colorWithWhite:0.5 alpha:1.0] : [UIColor whiteColor])];
+    self.volumeIcon.tint = (lv <= 0.001 ? [UIColor colorWithWhite:0.45 alpha:1.0] : [UIColor colorWithWhite:0.96 alpha:1.0]);
 }
 
 - (void)updateVolumeHUDFromEvent:(CGFloat)level {
@@ -4037,9 +4317,10 @@ static NSArray *dpParseLRC(NSString *lrc) {
     if (!self.volumeHUD) return;
     if (!self.volumeShown) {
         self.volumeShown = YES;
+        [self layoutVolumeHUD];
         self.volumeHUD.hidden = NO;
-        self.volumeHUD.transform = CGAffineTransformMakeScale(0.72, 0.72);
-        [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.volumeHUD.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.8 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
             self.volumeHUD.alpha = 1.0;
             self.volumeHUD.transform = CGAffineTransformIdentity;
         } completion:nil];
@@ -4050,9 +4331,9 @@ static NSArray *dpParseLRC(NSString *lrc) {
 - (void)hideVolumeHUDAnimated {
     if (!self.volumeHUD || !self.volumeShown) return;
     self.volumeShown = NO;
-    [UIView animateWithDuration:0.24 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         self.volumeHUD.alpha = 0.0;
-        self.volumeHUD.transform = CGAffineTransformMakeScale(0.82, 0.82);
+        self.volumeHUD.transform = CGAffineTransformMakeScale(0.92, 0.92);
     } completion:^(BOOL finished) {
         if (!self.volumeShown) {
             self.volumeHUD.hidden = YES;
@@ -4116,7 +4397,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
         self.deviceLocked = locked;
         if (was && !locked) {
             self.lockAnimOpen = YES;
-            self.lockAnimUntil = [NSDate timeIntervalSinceReferenceDate] + 2.0;
+            self.lockAnimUntil = [NSDate timeIntervalSinceReferenceDate] + 1.6;
         } else if (!locked) {
             self.lockAnimOpen = NO;
         }
@@ -4127,36 +4408,29 @@ static NSArray *dpParseLRC(NSString *lrc) {
     else dispatch_async(dispatch_get_main_queue(), work);
 }
 
-// ---------------------------------------------------------------- Siri glow (iOS 18 style 跑马灯)
-// 8 个彩色径向光团沿屏幕四周圆角路径流动（彼此速度/相位/呼吸略有差异），
-// 叠加三层旋转的 conic 渐变亮边（清晰亮线 + 内层柔光 + 外层泛光），
-// 全部是纯 CoreAnimation 图层动画，模型 frame 不变，耗用 GPU 合成。
-static NSArray *dpSiriPalette(void) {
+// ---------------------------------------------------------------- Siri glow v2 (轻量渐变光环)
+// 低开销方案：只有 4 个静态 conic 渐变环图层（柔光宽环 A/B + 亮线细环 A/B）。
+// 所有动画都是 rotate transform 与 opacity 交叉淡化（GPU 合成，不重绘渐变）：
+// A/B 两套错位色卡互相淡入淡出，屏幕四周一圈颜色持续在青/蓝/紫/粉/橙/薄荷之间渐变流动。
+static NSArray *dpSiriColors(void) {
     static NSArray *arr = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         arr = @[
             [UIColor colorWithRed:0.16 green:0.84 blue:1.00 alpha:1.0], // 青
             [UIColor colorWithRed:0.22 green:0.46 blue:1.00 alpha:1.0], // 蓝
-            [UIColor colorWithRed:0.50 green:0.34 blue:1.00 alpha:1.0], // 靛
-            [UIColor colorWithRed:0.82 green:0.30 blue:1.00 alpha:1.0], // 紫
-            [UIColor colorWithRed:1.00 green:0.26 blue:0.62 alpha:1.0], // 粉
-            [UIColor colorWithRed:1.00 green:0.42 blue:0.34 alpha:1.0], // 珊瑚
-            [UIColor colorWithRed:1.00 green:0.68 blue:0.24 alpha:1.0], // 琥珀
-            [UIColor colorWithRed:0.24 green:0.95 blue:0.80 alpha:1.0], // 薄荷
+            [UIColor colorWithRed:0.56 green:0.34 blue:1.00 alpha:1.0], // 紫
+            [UIColor colorWithRed:1.00 green:0.28 blue:0.66 alpha:1.0], // 粉
+            [UIColor colorWithRed:1.00 green:0.45 blue:0.34 alpha:1.0], // 珊瑚
+            [UIColor colorWithRed:1.00 green:0.72 blue:0.26 alpha:1.0], // 琥珀
+            [UIColor colorWithRed:0.26 green:0.95 blue:0.78 alpha:1.0], // 薄荷
         ];
     });
     return arr;
 }
 
-static UIColor *dpLighten(UIColor *c, CGFloat amount) {
-    CGFloat r = 0, g = 0, b = 0, a = 1;
-    if (![c getRed:&r green:&g blue:&b alpha:&a]) return c;
-    return [UIColor colorWithRed:r + (1.0 - r) * amount green:g + (1.0 - g) * amount blue:b + (1.0 - b) * amount alpha:a];
-}
-
-- (UIBezierPath *)siriEdgePathInBounds:(CGRect)b inset:(CGFloat)inset radius:(CGFloat)radius {
-    return [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, inset, inset) cornerRadius:radius];
+static UIBezierPath *dpSiriRingPath(CGRect b, CGFloat inset, CGFloat radius) {
+    return [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, inset, inset) cornerRadius:MAX(8.0, radius)];
 }
 
 - (void)setupSiriGlow {
@@ -4179,94 +4453,49 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     g.frame = b;
     [g.layer removeAllAnimations];
     [g.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+    self.siriRings = nil;
     self.siriRim = nil;
     self.siriRimGlow = nil;
     self.siriRimGlowOuter = nil;
-    self.siriBlobs = [NSMutableArray array];
 
     BOOL portrait = (b.size.height >= b.size.width);
-    CGFloat minSide = MIN(b.size.width, b.size.height);
     CGFloat cornerR = portrait ? 46.0 : 34.0;
-    NSArray *palette = dpSiriPalette();
+    NSArray *palette = dpSiriColors();
     NSUInteger n = palette.count;
-
-    // 1) 外层泛光（最底下）
-    CAGradientLayer *glowOuter = [CAGradientLayer layer];
-    glowOuter.type = kCAGradientLayerConic;
-    glowOuter.frame = b;
-    glowOuter.startPoint = CGPointMake(0.5, 0.5);
-    glowOuter.endPoint = CGPointMake(0.5, 0.0);
-    NSMutableArray *loopColors = [NSMutableArray array];
-    for (UIColor *c in palette) [loopColors addObject:(id)[c colorWithAlphaComponent:0.85].CGColor];
-    [loopColors addObject:(id)[(UIColor *)palette[0] colorWithAlphaComponent:0.85].CGColor];
-    glowOuter.colors = loopColors;
-    CAShapeLayer *maskOuter = [CAShapeLayer layer];
-    maskOuter.frame = b;
-    maskOuter.path = [self siriEdgePathInBounds:b inset:10.0 radius:MAX(8.0, cornerR - 8.0)].CGPath;
-    maskOuter.fillColor = [UIColor clearColor].CGColor;
-    maskOuter.strokeColor = [UIColor whiteColor].CGColor;
-    maskOuter.lineWidth = 34.0;
-    glowOuter.mask = maskOuter;
-    glowOuter.opacity = 0.26;
-    [g.layer addSublayer:glowOuter];
-    self.siriRimGlowOuter = glowOuter;
-
-    // 2) 内层柔光
-    CAGradientLayer *glowInner = [CAGradientLayer layer];
-    glowInner.type = kCAGradientLayerConic;
-    glowInner.frame = b;
-    glowInner.startPoint = CGPointMake(0.5, 0.5);
-    glowInner.endPoint = CGPointMake(0.5, 0.0);
-    glowInner.colors = loopColors;
-    CAShapeLayer *maskInner = [CAShapeLayer layer];
-    maskInner.frame = b;
-    maskInner.path = [self siriEdgePathInBounds:b inset:6.0 radius:MAX(10.0, cornerR - 4.0)].CGPath;
-    maskInner.fillColor = [UIColor clearColor].CGColor;
-    maskInner.strokeColor = [UIColor whiteColor].CGColor;
-    maskInner.lineWidth = 16.0;
-    glowInner.mask = maskInner;
-    glowInner.opacity = 0.55;
-    [g.layer addSublayer:glowInner];
-    self.siriRimGlow = glowInner;
-
-    // 3) 清晰旋转亮线（跑马灯）
-    CAGradientLayer *rim = [CAGradientLayer layer];
-    rim.type = kCAGradientLayerConic;
-    rim.frame = b;
-    rim.startPoint = CGPointMake(0.5, 0.5);
-    rim.endPoint = CGPointMake(0.5, 0.0);
-    rim.colors = loopColors;
-    CAShapeLayer *maskRim = [CAShapeLayer layer];
-    maskRim.frame = b;
-    maskRim.path = [self siriEdgePathInBounds:b inset:3.0 radius:MAX(12.0, cornerR - 1.0)].CGPath;
-    maskRim.fillColor = [UIColor clearColor].CGColor;
-    maskRim.strokeColor = [UIColor whiteColor].CGColor;
-    maskRim.lineWidth = 3.4;
-    maskRim.lineCap = kCALineCapRound;
-    rim.mask = maskRim;
-    [g.layer addSublayer:rim];
-    self.siriRim = rim;
-
-    // 4) 流动光团
-    CGFloat blobD = dpClamp(minSide * 0.50, 150.0, 240.0);
+    NSMutableArray *colorsA = [NSMutableArray array];
+    NSMutableArray *colorsB = [NSMutableArray array];
     for (NSUInteger i = 0; i < n; i++) {
-        UIColor *c = palette[i];
-        UIColor *hot = dpLighten(c, 0.42);
-        CAGradientLayer *blob = [CAGradientLayer layer];
-        blob.type = kCAGradientLayerRadial;
-        blob.bounds = CGRectMake(0.0, 0.0, blobD, blobD);
-        blob.position = CGPointMake(b.size.width / 2.0, b.size.height / 2.0);
-        blob.startPoint = CGPointMake(0.5, 0.5);
-        blob.endPoint = CGPointMake(1.0, 0.5);
-        blob.colors = @[(id)[hot colorWithAlphaComponent:0.92].CGColor,
-                        (id)[c colorWithAlphaComponent:0.78].CGColor,
-                        (id)[c colorWithAlphaComponent:0.30].CGColor,
-                        (id)[c colorWithAlphaComponent:0.0].CGColor];
-        blob.locations = @[@0.0, @0.28, @0.62, @1.0];
-        blob.opacity = 1.0;
-        [g.layer insertSublayer:blob atIndex:0];
-        [self.siriBlobs addObject:blob];
+        [colorsA addObject:(id)((UIColor *)palette[i]).CGColor];
+        [colorsB addObject:(id)((UIColor *)palette[(i + n / 2) % n]).CGColor];
     }
+    [colorsA addObject:(id)((UIColor *)palette[0]).CGColor];
+    [colorsB addObject:(id)((UIColor *)palette[n / 2]).CGColor];
+
+    NSMutableArray *rings = [NSMutableArray array];
+    void (^addRing)(CGFloat, CGFloat, CGFloat, BOOL) = ^(CGFloat inset, CGFloat lineWidth, CGFloat cornerOffset, BOOL shiftedPalette) {
+        CAGradientLayer *ring = [CAGradientLayer layer];
+        ring.type = kCAGradientLayerConic;
+        ring.frame = b;
+        ring.startPoint = CGPointMake(0.5, 0.5);
+        ring.endPoint = CGPointMake(0.5, 0.0);
+        ring.colors = shiftedPalette ? colorsB : colorsA;
+        ring.opacity = 0.0;
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        mask.frame = b;
+        mask.path = dpSiriRingPath(b, inset, cornerR - cornerOffset).CGPath;
+        mask.fillColor = [UIColor clearColor].CGColor;
+        mask.strokeColor = [UIColor whiteColor].CGColor;
+        mask.lineWidth = lineWidth;
+        ring.mask = mask;
+        [g.layer addSublayer:ring];
+        [rings addObject:ring];
+    };
+    // 顺序固定：0 柔光A 1 柔光B 2 亮线A 3 亮线B
+    addRing(8.0, 22.0, 6.0, NO);
+    addRing(8.0, 22.0, 6.0, YES);
+    addRing(2.8, 4.0, 1.0, NO);
+    addRing(2.8, 4.0, 1.0, YES);
+    self.siriRings = rings;
     if (self.siriActive) [self startSiriGlowAnimations];
 }
 
@@ -4280,83 +4509,37 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 
 - (void)startSiriGlowAnimations {
     UIView *g = self.siriGlow;
-    if (!g) return;
-    CGRect b = self.stage ? self.stage.bounds : g.bounds;
-    if (b.size.width < 50.0 || b.size.height < 50.0) return;
-    BOOL portrait = (b.size.height >= b.size.width);
-    CGFloat cornerR = portrait ? 46.0 : 34.0;
-    UIBezierPath *edge = [self siriEdgePathInBounds:b inset:5.0 radius:MAX(10.0, cornerR - 2.0)];
+    NSArray *rings = self.siriRings;
+    if (!g || rings.count < 4) return;
+    NSTimeInterval fadeDur = 2.4;
+    for (NSUInteger i = 0; i < rings.count; i++) {
+        CAGradientLayer *ring = rings[i];
+        if (![ring isKindOfClass:[CAGradientLayer class]]) continue;
+        BOOL isB = ((i % 2) == 1);
+        BOOL isSoft = (i < 2);
+        float base = isSoft ? 0.46f : 1.0f;
 
-    NSArray *blobs = [self.siriBlobs copy];
-    NSUInteger n = blobs.count;
-    for (NSUInteger i = 0; i < n; i++) {
-        CAGradientLayer *blob = blobs[i];
-        if (![blob isKindOfClass:[CAGradientLayer class]]) continue;
-        [blob removeAllAnimations];
+        // 旋转：只动 transform，不重绘渐变
+        [ring removeAnimationForKey:@"dpSiriSpin"];
+        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        spin.fromValue = @0.0;
+        spin.toValue = @(M_PI * 2.0);
+        spin.duration = isSoft ? 9.0 : 6.0;
+        spin.repeatCount = HUGE_VALF;
+        spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        [ring addAnimation:spin forKey:@"dpSiriSpin"];
 
-        // 沿屏幕四周流动：速度略有差异，间距会自然变化
-        CGFloat dur = 4.9 + 0.42 * (CGFloat)(i % 3);
-        CAKeyframeAnimation *move = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-        move.path = edge.CGPath;
-        move.calculationMode = kCAAnimationPaced;
-        move.duration = dur;
-        move.repeatCount = HUGE_VALF;
-        move.timeOffset = dur * ((CGFloat)i / (CGFloat)MAX((NSUInteger)1, n));
-        move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        [blob addAnimation:move forKey:@"dpSiriMove"];
-
-        // 呼吸缩放
-        CAKeyframeAnimation *scale = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-        scale.values = @[@0.84, @1.12, @0.92, @1.16, @0.84];
-        scale.keyTimes = @[@0.0, @0.28, @0.52, @0.78, @1.0];
-        scale.duration = 1.55 + 0.21 * (CGFloat)(i % 4);
-        scale.repeatCount = HUGE_VALF;
-        scale.timeOffset = 0.23 * (CGFloat)i;
-        scale.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [blob addAnimation:scale forKey:@"dpSiriScale"];
-
-        // 呼吸明暗
-        CAKeyframeAnimation *alpha = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-        alpha.values = @[@0.70, @1.0, @0.76, @0.96, @0.70];
-        alpha.keyTimes = @[@0.0, @0.25, @0.5, @0.76, @1.0];
-        alpha.duration = 1.25 + 0.19 * (CGFloat)(i % 3);
-        alpha.repeatCount = HUGE_VALF;
-        alpha.timeOffset = 0.31 * (CGFloat)i;
-        alpha.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [blob addAnimation:alpha forKey:@"dpSiriAlpha"];
+        // A/B 两套色卡交叉淡化（autoreverse）：A 从 base→0 的同时 B 从 0→base
+        [ring removeAnimationForKey:@"dpSiriFade"];
+        CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        fade.fromValue = @(isB ? 0.0 : base);
+        fade.toValue = @(isB ? base : 0.0);
+        fade.duration = fadeDur;
+        fade.autoreverses = YES;
+        fade.repeatCount = HUGE_VALF;
+        fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [ring addAnimation:fade forKey:@"dpSiriFade"];
     }
-
-    void (^spin)(CAGradientLayer *, CGFloat, NSTimeInterval, NSString *) = ^(CAGradientLayer *layer, CGFloat dir, NSTimeInterval dur, NSString *key) {
-        if (!layer) return;
-        [layer removeAnimationForKey:key];
-        CABasicAnimation *s = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        s.fromValue = @0.0;
-        s.toValue = @(dir * M_PI * 2.0);
-        s.duration = dur;
-        s.repeatCount = HUGE_VALF;
-        s.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-        [layer addAnimation:s forKey:key];
-    };
-    spin(self.siriRim, 1.0, 3.1, @"dpSiriRimSpin");
-    spin(self.siriRimGlow, -1.0, 5.4, @"dpSiriRimGlowSpin");
-    spin(self.siriRimGlowOuter, 1.0, 8.6, @"dpSiriRimOuterSpin");
-
-    // 亮边呼吸
-    void (^breathe)(CAGradientLayer *, float, float, NSTimeInterval, NSString *) = ^(CAGradientLayer *layer, float lo, float hi, NSTimeInterval dur, NSString *key) {
-        if (!layer) return;
-        [layer removeAnimationForKey:key];
-        CABasicAnimation *p = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        p.fromValue = @(lo);
-        p.toValue = @(hi);
-        p.duration = dur;
-        p.autoreverses = YES;
-        p.repeatCount = HUGE_VALF;
-        p.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [layer addAnimation:p forKey:key];
-    };
-    breathe(self.siriRim, 0.80, 1.0, 0.85, @"dpSiriRimBreathe");
-    breathe(self.siriRimGlow, 0.40, 0.68, 1.10, @"dpSiriRimGlowBreathe");
-    breathe(self.siriRimGlowOuter, 0.16, 0.32, 1.40, @"dpSiriRimOuterBreathe");
 }
 
 - (void)handleSiriActiveChanged:(BOOL)active {
@@ -4367,16 +4550,16 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
         UIView *g = self.siriGlow;
         if (!g) return;
         if (want) {
-            if (!self.siriBlobs) [self buildSiriGlowLayers];
+            if (self.siriRings.count < 4) [self buildSiriGlowLayers];
             g.hidden = NO;
             [self startSiriGlowAnimations];
-            g.transform = CGAffineTransformMakeScale(1.03, 1.03);
-            [UIView animateWithDuration:0.46 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.5 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            g.transform = CGAffineTransformMakeScale(1.02, 1.02);
+            [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0.5 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
                 g.alpha = 1.0;
                 g.transform = CGAffineTransformIdentity;
             } completion:nil];
         } else {
-            [UIView animateWithDuration:0.45 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            [UIView animateWithDuration:0.4 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
                 g.alpha = 0.0;
                 g.transform = CGAffineTransformMakeScale(1.02, 1.02);
             } completion:^(BOOL finished) {
@@ -4447,6 +4630,10 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     if (!self.started) return;
     void (^work)(void) = ^{
         BOOL now = [NSProcessInfo processInfo].lowPowerModeEnabled;
+        uint64_t dst = 0;
+        if (self.lowPowerNotifyValid && notify_get_state(self.lowPowerNotifyToken, &dst) == NOTIFY_STATUS_OK && dst != 0) {
+            now = YES;
+        }
         if (now == self.lowPowerModeOn) return;
         self.lowPowerModeOn = now;
         if (!self.prefEnabled) return;
@@ -4462,9 +4649,13 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 }
 
 - (void)pollLowPowerMode {
-    // NSProcessInfoPowerStateDidChangeNotification 的兜底轮询（极廉价）
+    // 低电量模式兜底轮询：同时读 NSProcessInfo 与 Darwin 状态 com.apple.system.lowpowermode
     if (!self.started) return;
     BOOL now = [NSProcessInfo processInfo].lowPowerModeEnabled;
+    uint64_t dst = 0;
+    if (self.lowPowerNotifyValid && notify_get_state(self.lowPowerNotifyToken, &dst) == NOTIFY_STATUS_OK && dst != 0) {
+        now = YES;
+    }
     if (now != self.lowPowerModeOn) [self handleLowPowerModeIfChanged];
 }
 
@@ -4636,9 +4827,13 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     if (self.started && (self.tickCount % 4) == 0) {
         [self repositionSystemBanners];
     }
+    if (self.started && (self.tickCount % 10) == 0) {
+        [self writeDiagFile];
+    }
     if (self.started && (self.tickCount % 20) == 0) {
         // 偏好文件兜底轮询降到 6s（Darwin 通知仍是即时生效的主通道）
         [self loadPrefs];
+        [self setupHomeScrollHook];
     }
     if (self.prefEnabled) {
         NSTimeInterval tickNow = [NSDate timeIntervalSinceReferenceDate];
@@ -4736,6 +4931,83 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
         if (self.battLabel && ![self.battLabel.text isEqualToString:pct]) self.battLabel.text = pct;
         if (self.tickLabel && ![self.tickLabel.text isEqualToString:pct]) self.tickLabel.text = pct;
     }
+}
+
+// ---------------------------------------------------------------- v2.0: home screen swipe-left at last page → App Library (like Today View on the left)
+- (UIScrollView *)findHomeScrollView {
+    @try {
+        Class icc = NSClassFromString(@"SBIconController");
+        SEL sh = sel_registerName("sharedInstance");
+        if (!icc || ![icc respondsToSelector:sh]) return nil;
+        id ic = ((id (*)(id, SEL))objc_msgSend)((id)icc, sh);
+        UIView *cv = nil;
+        SEL cvs = sel_registerName("contentView");
+        if (ic && [ic respondsToSelector:cvs]) cv = ((id (*)(id, SEL))objc_msgSend)(ic, cvs);
+        if (!cv) return nil;
+        return [self findIconScrollIn:cv depth:0];
+    } @catch (NSException *exception) {
+        return nil;
+    }
+}
+
+- (UIScrollView *)findIconScrollIn:(UIView *)v depth:(int)depth {
+    if (!v || depth > 6) return nil;
+    if ([v isKindOfClass:[UIScrollView class]]) {
+        UIScrollView *sv = (UIScrollView *)v;
+        NSString *cn = NSStringFromClass([sv class]) ?: @"";
+        if ([cn rangeOfString:@"IconScrollView" options:NSCaseInsensitiveSearch].location != NSNotFound) return sv;
+        if (sv.pagingEnabled && sv.bounds.size.width > 100.0 && sv.contentSize.width > sv.bounds.size.width + 10.0) return sv;
+    }
+    for (UIView *s in v.subviews) {
+        UIScrollView *r = [self findIconScrollIn:s depth:depth + 1];
+        if (r) return r;
+    }
+    return nil;
+}
+
+- (void)setupHomeScrollHook {
+    if (!self.stage) return;
+    UIScrollView *sv = [self findHomeScrollView];
+    if (!sv) return;
+    if (self.appLibHomePan && self.appLibHomePan.view == sv) {
+        self.homeScrollView = sv;
+        return;
+    }
+    if (self.appLibHomePan && self.appLibHomePan.view) {
+        [self.appLibHomePan.view removeGestureRecognizer:self.appLibHomePan];
+    }
+    UIPanGestureRecognizer *p = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onHomeScreenPan:)];
+    p.delegate = self;
+    p.cancelsTouchesInView = NO;
+    p.maximumNumberOfTouches = 1;
+    [sv addGestureRecognizer:p];
+    self.appLibHomePan = p;
+    self.homeScrollView = sv;
+}
+
+- (void)onHomeScreenPan:(UIPanGestureRecognizer *)recognizer {
+    if (!self.prefEnabled || !self.prefAppLibrary) return;
+    if (self.appLibrary && !self.appLibrary.hidden) return;
+    UIScrollView *sv = self.homeScrollView;
+    if (!sv) return;
+    CGFloat maxX = MAX(0.0, sv.contentSize.width - sv.bounds.size.width);
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        // 只有手势开始时就已经在最右页（含回弹越界）才算“滑到桌面最右边继续左滑”
+        self.homePanAtLastPage = (sv.contentOffset.x >= maxX - 8.0);
+    } else if (recognizer.state == UIGestureRecognizerStateChanged) {
+        if (!self.homePanAtLastPage) return;
+        CGPoint tr = [recognizer translationInView:sv];
+        if (tr.x < -55.0 && fabs(tr.y) < 90.0) {
+            [self showAppLibrary];
+        }
+    } else if (recognizer.state == UIGestureRecognizerStateEnded || recognizer.state == UIGestureRecognizerStateCancelled) {
+        self.homePanAtLastPage = NO;
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    if (gestureRecognizer == self.appLibHomePan || otherGestureRecognizer == self.appLibHomePan) return YES;
+    return NO;
 }
 
 // ---------------------------------------------------------------- v1.9: App Library control + delete prompt
@@ -4963,6 +5235,151 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
         }
     }
     if (!ok) [self showNoticeText:@"删除 App 失败，请重试" glyph:DPGlyphBolt color:dpRed() duration:2.4];
+}
+
+// 桌面删除弹框：hook _SBAlertController addAction:，为删除 App 弹框追加「从主屏幕移除」选项（优先于删除 App）
+- (void)decorateDeleteAlertController:(id)controller {
+    if (!self.prefEnabled || !self.prefDeletePrompt || !controller) return;
+    if (objc_getAssociatedObject(controller, "dpDeleteDecorated")) return;
+    id item = nil;
+    @try {
+        SEL s = sel_registerName("alertItem");
+        if ([controller respondsToSelector:s]) item = ((id (*)(id, SEL))objc_msgSend)(controller, s);
+        if (!item) item = [controller valueForKey:@"alertItem"];
+    } @catch (NSException *exception) {
+        item = nil;
+    }
+    if (!item) return;
+    NSString *cn = NSStringFromClass([item class]) ?: @"";
+    if ([cn rangeOfString:@"DeleteIcon" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+        [cn rangeOfString:@"Uninstall" options:NSCaseInsensitiveSearch].location == NSNotFound) return;
+    id icon = nil;
+    @try {
+        SEL s = sel_registerName("icon");
+        if ([item respondsToSelector:s]) icon = ((id (*)(id, SEL))objc_msgSend)(item, s);
+        if (!icon) icon = [item valueForKey:@"icon"];
+    } @catch (NSException *exception) {
+        icon = nil;
+    }
+    NSString *bid = nil;
+    @try {
+        NSArray *sels = @[@"applicationBundleID", @"bundleIdentifier", @"displayIdentifier", @"leafIdentifier"];
+        for (NSString *sn in sels) {
+            SEL s = NSSelectorFromString(sn);
+            if (icon && [icon respondsToSelector:s]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(icon, s);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) { bid = v; break; }
+            }
+        }
+    } @catch (NSException *exception) {
+        bid = nil;
+    }
+    if (bid.length == 0) return;
+    objc_setAssociatedObject(controller, "dpDeleteDecorated", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak DIIsland *ws = self;
+    id iconRef = icon;
+    NSString *bidCopy = [bid copy];
+    UIAlertAction *removeAct = [UIAlertAction actionWithTitle:@"从主屏幕移除（保留在 App 资源库）" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        DIIsland *ss = ws;
+        if (ss) [ss removeIconFromHomeScreenForAlert:iconRef bundleID:bidCopy];
+    }];
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(controller, sel_registerName("addAction:"), removeAct);
+    } @catch (NSException *exception) {
+    }
+}
+
+- (void)removeIconFromHomeScreenForAlert:(id)icon bundleID:(NSString *)bid {
+    void (^work)(void) = ^{
+        BOOL ok = [self removeIconFromHomeScreen:icon bundleID:bid];
+        if (!ok) [self showNoticeText:@"无法从主屏幕移除该应用" glyph:DPGlyphBolt color:dpOrange() duration:2.4];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+// 导出所有已安装 App 的图标到 /var/mobile/Library/Caches/DynamicPeninsula/Icons/<bid>.png（供桌面设置 App 选择器显示真实图标）
+- (void)dumpIconsToCache {
+    NSString *dir = @"/var/mobile/Library/Caches/DynamicPeninsula/Icons";
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableArray *bids = [NSMutableArray array];
+    dpEnumerateInstalledApps(^(NSString *bid, NSString *name, NSString *category) {
+        if (bid.length) [bids addObject:bid];
+    });
+    NSMutableArray *pairs = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *bid in bids) {
+        NSString *path = [dir stringByAppendingPathComponent:[bid stringByAppendingString:@".png"]];
+        if ([fm fileExistsAtPath:path]) continue;
+        UIImage *img = [self appIconForBundleID:bid];
+        if (img) [pairs addObject:@[bid, img]];
+    }
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        for (NSArray *pair in pairs) {
+            @autoreleasepool {
+                NSData *png = UIImagePNGRepresentation(pair[1]);
+                if (png) [png writeToFile:[dir stringByAppendingPathComponent:[(NSString *)pair[0] stringByAppendingString:@".png"]] atomically:YES];
+            }
+        }
+        notify_post("com.qwenwork.dynamicpeninsula.iconsready");
+    });
+    [self writeDiagFile];
+}
+
+- (void)writeDiagFile {
+    NSString *dir = @"/var/mobile/Library/Caches/DynamicPeninsula";
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSDictionary *d = @{
+        @"torchOn": @(self.torchOn),
+        @"torchLevel": @(self.torchLevel),
+        @"sbLevel": @(self.diagSbLevel),
+        @"flashLevel": @(self.diagFlashLevel),
+        @"torchClassOK": @(self.diagTorchClassOK),
+        @"captureActive": @(self.diagCaptureActive),
+        @"lowPower": @(self.lowPowerModeOn),
+        @"recording": @(self.screenRecording),
+        @"recPending": @(self.recPending),
+        @"musicTitle": self.musicTitle ?: @"",
+        @"musicPlaying": @(self.musicPlaying),
+        @"updated": @([[NSDate date] timeIntervalSince1970])
+    };
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:d format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (data) [data writeToFile:[dir stringByAppendingPathComponent:@"diag.plist"] atomically:YES];
+}
+
+// iOS 18 风格桌面图标按压动画（纯图层缩放，不改 model transform）
+- (void)dpIconPressDown:(UIView *)iconView {
+    if (!self.prefEnabled || !self.prefIconPress || !iconView) return;
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    a.fromValue = @1.0;
+    a.toValue = @(0.88);
+    a.duration = 0.14;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    a.fillMode = kCAFillModeForwards;
+    a.removedOnCompletion = NO;
+    [iconView.layer removeAnimationForKey:@"dpIconPress"];
+    [iconView.layer addAnimation:a forKey:@"dpIconPress"];
+}
+
+- (void)dpIconPressUp:(UIView *)iconView {
+    if (!self.prefEnabled || !self.prefIconPress || !iconView) return;
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    a.values = @[@0.90, @1.06, @0.98, @1.0];
+    a.keyTimes = @[@0.0, @0.36, @0.70, @1.0];
+    a.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                          [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
+                          [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+    a.duration = 0.46;
+    [iconView.layer removeAnimationForKey:@"dpIconPress"];
+    [iconView.layer addAnimation:a forKey:@"dpIconPress"];
+}
+
+- (void)iconViewPressDown:(id)iconView {
+    if ([iconView isKindOfClass:[UIView class]]) [self dpIconPressDown:(UIView *)iconView];
+}
+
+- (void)iconViewPressUp:(id)iconView {
+    if ([iconView isKindOfClass:[UIView class]]) [self dpIconPressUp:(UIView *)iconView];
 }
 
 @end

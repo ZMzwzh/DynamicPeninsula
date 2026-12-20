@@ -9,6 +9,12 @@
 - (void)handleRecordingRequested;
 - (void)handleRecordingStopped;
 - (void)handleAppDidEnterBackground:(NSString *)bundleID;
+- (void)handleAppDidBecomeForeground:(NSString *)bundleID;
+- (void)handleAppTerminated:(NSString *)bundleID;
+- (void)removeIconFromHomeScreenForAlert:(id)icon bundleID:(NSString *)bundleID;
+- (void)decorateDeleteAlertController:(id)controller;
+- (void)iconViewPressDown:(id)iconView;
+- (void)iconViewPressUp:(id)iconView;
 - (void)refreshMedia;
 - (void)handleTorchPowerChanged:(BOOL)on;
 - (void)handleTorchLevelChanged:(unsigned long long)level;

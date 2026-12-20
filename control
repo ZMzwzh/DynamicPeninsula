@@ -1,8 +1,8 @@
 Package: com.qwenwork.dynamicpeninsula
 Name: 灵动半岛（Dynamic Peninsula）
-Version: 1.9.0
+Version: 2.0.0
 Architecture: iphoneos-arm
-Description: iPhone 6 / iOS 12 灵动岛风格刘海：锁屏刘海变长+小锁弹出/开锁动画（结束后恢复原长）；新增 App 资源库（右边缘左滑打开，模糊背景+分类卡片+搜索+打开 App 缩放动画）与桌面删除 App 三选一（从主屏幕移除/删除 App/取消）；手电筒重做检测（iOS 12 SBUIFlashlightController level + AVFlashlight + AVCaptureDevice，_setFlashlightLevel: 无级调光），打开即竖直伸长调亮度；低电量模式开/关、电量跌破/回升 20% 提示胶囊；录屏与系统 3-2-1 倒计时同步、轻点展开后点停止录制；通知由岛接管时不再弹系统顶部横幅、改为刘海下方悬浮卡片（未接管的横幅也下移到岛下方）；按应用开关通知上岛；音乐封面吸入动画、点封面进入播放软件、原地更新不闪烁不缩小；展开阴影、Siri 跑马灯、半岛长度/厚度可调、桌面 App 应用按钮等。设置入口：桌面「灵动半岛」App 与 设置 → 灵动半岛。
+Description: iPhone 6 / iOS 12 灵动岛风格刘海：暂停后关闭音乐 App 自动清掉暂停胶囊；锁屏刘海明显变长(+64pt 动画)+小锁弹出/开锁动画，解锁后恢复原长；手电筒检测加强（运行时 hook SBUIFlashlightController + level/AVFlashlight/AVCaptureDevice 多路轮询），打开即竖直伸长成亮度面板可无级调光；低电量模式开/关与电量 20% 进出均有提示胶囊（NSProcessInfo + Darwin 状态双检测）；录屏与系统 3-2-1 同步、轻点展开后停止；通知由岛接管时抑制系统顶部横幅并以刘海下方悬浮卡片显示，未接管横幅也下移到岛下方；App 资源库支持桌面最右页继续左滑打开（分类卡片/搜索/缩放动画）；桌面删除 App 弹框新增「从主屏幕移除（保留在 App 资源库）」；Siri 跑马灯改为低开销渐变光环；音量条重做为 iOS 18 风格左侧居中竖向胶囊；新增 iOS 18 风格桌面图标按压动画；桌面 App 设置页新增「查看所有可上岛内容」一览与实时检测，按应用通知选择器显示真实应用图标。设置入口：桌面「灵动半岛」App 与 设置 → 灵动半岛。
 Maintainer: qwenwork
 Author: qwenwork
 Section: Tweaks

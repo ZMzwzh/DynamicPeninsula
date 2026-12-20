@@ -44,17 +44,40 @@ static BOOL dpProcessStateIsForeground(id state) {
 %end
 
 // 媒体类 App 上滑退出到桌面时，触发「飞入灵动岛」过渡动画
+static BOOL dpProcessStateIsTerminated(id state) {
+    if (!state) return NO;
+    @try {
+        NSString *desc = [state description];
+        if ([desc isKindOfClass:[NSString class]]) {
+            NSString *d = desc.lowercaseString;
+            if ([d rangeOfString:@"taskstate: terminated"].location != NSNotFound) return YES;
+            if ([d rangeOfString:@"taskstate: exited"].location != NSNotFound) return YES;
+            if ([d rangeOfString:@"not running"].location != NSNotFound) return YES;
+            if ([d rangeOfString:@"terminated"].location != NSNotFound) return YES;
+        }
+    } @catch (NSException *exception) {
+    }
+    return NO;
+}
+
 %hook SBMainWorkspace
 - (void)process:(id)process stateDidChangeFromState:(id)fromState toState:(id)toState {
     %orig;
     @try {
         BOOL wasFG = dpProcessStateIsForeground(fromState);
         BOOL nowFG = dpProcessStateIsForeground(toState);
-        if (wasFG && !nowFG) {
-            NSString *bid = nil;
-            if ([process respondsToSelector:@selector(bundleIdentifier)]) bid = [process performSelector:@selector(bundleIdentifier)];
-            if (![bid isKindOfClass:[NSString class]]) bid = nil;
-            if (bid.length > 0) [[DIIsland shared] handleAppDidEnterBackground:bid];
+        NSString *bid = nil;
+        if ([process respondsToSelector:@selector(bundleIdentifier)]) bid = [process performSelector:@selector(bundleIdentifier)];
+        if (![bid isKindOfClass:[NSString class]]) bid = nil;
+        if (bid.length > 0) {
+            if (wasFG && !nowFG) {
+                [[DIIsland shared] handleAppDidEnterBackground:bid];
+            } else if (!wasFG && nowFG) {
+                [[DIIsland shared] handleAppDidBecomeForeground:bid];
+            }
+            if (!nowFG && dpProcessStateIsTerminated(toState)) {
+                [[DIIsland shared] handleAppTerminated:bid];
+            }
         }
     } @catch (NSException *exception) {
     }
@@ -81,13 +104,7 @@ static BOOL dpProcessStateIsForeground(id state) {
 }
 %end
 
-// 桌面「×」删除 App：拦截系统确认弹框，改为「从主屏幕移除 / 删除 App / 取消」三选一
-%hook SBAlertItemsController
-- (void)activateAlertItem:(id)alertItem {
-    if ([[DIIsland shared] interceptDeleteAlertItem:alertItem]) return;
-    %orig;
-}
-%end
+// 桌面「×」删除 App：由 _SBAlertController addAction: 的运行时 hook（DIIsland.m）为系统删除弹框追加「从主屏幕移除」选项
 
 // 手电筒：iOS 12 的 SBUIFlashlightController 实际方法为 _turnPowerOn / _turnPowerOff / setLevel:
 // （状态检测另有每 0.3 秒轮询 + AVCaptureDevice 兜底，不依赖 hook 是否命中）
