@@ -633,6 +633,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // battery
 @property (nonatomic, assign) BOOL charging;
 @property (nonatomic, assign) float batteryLevel;
+@property (nonatomic, assign) BOOL batteryStateInitialized;
+@property (nonatomic, assign) NSTimeInterval chargingPeekUntil;
 
 // notification peek
 @property (nonatomic, strong) NSDictionary *peek;
@@ -1206,10 +1208,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     if (self.prefTimer && [self timerActive]) [arr addObject:@(DPActivityTimer)];
     if (self.prefFlashlight && self.torchOn) [arr addObject:@(DPActivityFlashlight)];
     if (self.prefMusic && self.musicTitle.length > 0) [arr addObject:@(DPActivityMusic)];
-    if (self.prefBattery) {
-        if (self.charging) [arr addObject:@(DPActivityCharging)];
-        else if ([self lowBattery]) [arr addObject:@(DPActivityLowBattery)];
-    }
+    // 充电不再作为常驻活动：改为插电瞬间的短暂提示（见 currentActivity / batteryChanged）
+    if (self.prefBattery && !self.charging && [self lowBattery]) [arr addObject:@(DPActivityLowBattery)];
     return arr;
 }
 
@@ -1221,8 +1221,11 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 - (DPActivity)currentActivity {
     if (!self.prefEnabled) return DPActivityNone;
-    if (self.prefRinger && self.ringerUntil > [NSDate timeIntervalSinceReferenceDate]) return DPActivityRinger;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (self.prefRinger && self.ringerUntil > now) return DPActivityRinger;
     if (self.prefNotif && self.peek) return DPActivityNotification;
+    // 充电提示：插电后短暂出现几秒，随后自动消失，不再常驻
+    if (self.prefBattery && self.charging && self.chargingPeekUntil > now) return DPActivityCharging;
     if (self.activityHidden) return DPActivityNone;
     return [self primaryAvailableActivity];
 }
@@ -1345,7 +1348,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         if (self.expandedActivity == DPActivityCall && (!self.prefCall || ![self callActive])) invalid = YES;
         if (self.expandedActivity == DPActivityTimer && (!self.prefTimer || ![self timerActive])) invalid = YES;
         if (self.expandedActivity == DPActivityNotification && (!self.prefNotif || !self.peek)) invalid = YES;
-        if ((self.expandedActivity == DPActivityCharging || self.expandedActivity == DPActivityLowBattery) && !self.prefBattery) invalid = YES;
+        if (self.expandedActivity == DPActivityCharging && (!self.prefBattery || !self.charging)) invalid = YES;
+        if (self.expandedActivity == DPActivityLowBattery && (!self.prefBattery || self.charging || ![self lowBattery])) invalid = YES;
         if (self.expandedActivity == DPActivityRecording && (!self.prefRecording || !self.screenRecording)) invalid = YES;
         if (self.expandedActivity == DPActivityFlashlight && (!self.prefFlashlight || !self.torchOn)) invalid = YES;
         if (self.expandedActivity == DPActivityRinger && (!self.prefRinger || self.ringerUntil <= [NSDate timeIntervalSinceReferenceDate])) invalid = YES;
@@ -3711,6 +3715,7 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     UIDevice *d = [UIDevice currentDevice];
     d.batteryMonitoringEnabled = YES;
     [self readBatteryState];
+    self.batteryStateInitialized = (d.batteryState != UIDeviceBatteryStateUnknown);
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(batteryChanged) name:UIDeviceBatteryStateDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(batteryChanged) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
@@ -3725,8 +3730,24 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 
 - (void)batteryChanged {
     BOOL wasCharging = self.charging;
+    BOOL wasInit = self.batteryStateInitialized;
     [self readBatteryState];
-    if (wasCharging != self.charging) self.activityHidden = NO;
+    UIDeviceBatteryState st = [UIDevice currentDevice].batteryState;
+    if (st != UIDeviceBatteryStateUnknown) self.batteryStateInitialized = YES;
+    if (wasInit && !wasCharging && self.charging) {
+        // 插上电源：充电提示上岛停留约 4 秒后自动收回待机，不再常驻
+        self.chargingPeekUntil = [NSDate timeIntervalSinceReferenceDate] + 4.0;
+        self.activityHidden = NO;
+    } else if (wasCharging != self.charging) {
+        self.activityHidden = NO;
+    }
+    if (!self.charging) {
+        self.chargingPeekUntil = 0.0;
+        if (self.expanded && self.expandedActivity == DPActivityCharging) {
+            self.expanded = NO;
+            self.expandedActivity = DPActivityNone;
+        }
+    }
     self.needsRender = YES;
 }
 
@@ -3830,6 +3851,11 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
         }
         if (self.volumeShown && tickNow >= self.volumeHideDate) {
             [self hideVolumeHUDAnimated];
+        }
+        if (self.chargingPeekUntil > 0.0 && tickNow >= self.chargingPeekUntil) {
+            // 充电提示到期：收起并回到待机（若用户已手动展开充电详情，则交给自动收起时间处理）
+            self.chargingPeekUntil = 0.0;
+            self.needsRender = YES;
         }
         if (self.timerState == 1 && self.timerEndDate && [self.timerEndDate timeIntervalSinceNow] <= 0.0) {
             [self timerFinish];
