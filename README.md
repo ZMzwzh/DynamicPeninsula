@@ -3,6 +3,12 @@
 面向 iPhone 6 / iOS 12.5.7（rootful，arm64，Amethyst + Sileo）的 Theos 插件 + 独立设置 App。
 源码与自动构建：`https://github.com/ZMzwzh/DynamicPeninsula`（公开仓库，GitHub Actions 出包）
 
+## v2.1.0 改动（横屏适配）
+- **横屏检测**：`beginGeneratingDeviceOrientationNotifications` 开启设备方向通知；`currentInterfaceOrientation` 同时参考 `statusBarOrientation` 与 `UIDevice.orientation`（SpringBoard 进程里状态栏方向可能恒为竖屏，设备方向任一为横屏即进入横屏状态），`orientationChanged` 通知 + 每 3 秒 tick 兜底检测。
+- **横屏状态下的显示**：`stage` 不再旋转/交换尺寸，始终保持物理屏幕坐标（375×667）→ 岛本体固定在物理顶部中央，横屏时自然成为贴在侧边（原位置）竖着的一条半岛，锁屏、活动胶囊、展开面板、手电筒面板、Siri 光环都随物理位置显示；不再出现 v1.x 横屏被搬到横屏顶部中间的情况。
+- **横屏正向 UI**：App 资源库在横屏时按 667×375 逻辑尺寸、绕物理屏幕中心旋转 ±90° 显示（`baseTransform`，显示/关闭/打开 App 动画都围绕该旋转合成，保持正向可读）；iOS 18 音量条在横屏逻辑坐标中放到左侧 16pt、垂直居中再旋转回物理坐标；倒置竖屏同样处理。
+- 非横屏/横屏切换时自动 `renderAnimated:YES` 重排，热区与资源库同步更新。
+
 ## v2.0.0 改动
 1. **暂停后关闭音乐 App 自动清除暂停胶囊**：`SBMainWorkspace` hook 新增「回到前台」与「进程结束」通知；暂停状态下离开音乐 App 1.2 秒仍未恢复播放/未回到 App → `clearMusicState`（并抑制这条旧歌的暂停元数据重新出现，除非重新播放或重新打开音乐 App）。
 2. **手电筒检测加强**：启动时 `dlopen` SpringBoardUI 并用 runtime `method_setImplementation` 再挂一遍 `SBUIFlashlightController` 的 `_turnPowerOn/_turnPowerOff/setLevel:/turnFlashlightOnForReason:/turnFlashlightOffForReason:`（不再依赖 Logos 加载时机）；轮询 `level`（方法或 KVC）、`_flashlight`(AVFlashlight) `flashlightLevel`、独立 `AVFlashlight`、`AVCaptureDevice` 四路来源；调光优先私有 `_setFlashlightLevel:` 连续无级。检测到打开即竖直展开手电筒面板。诊断数据每 3 秒写入 `/var/mobile/Library/Caches/DynamicPeninsula/diag.plist`，可在「可上岛内容」页查看。
