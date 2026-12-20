@@ -1,29 +1,23 @@
-# DynamicPeninsula（灵动半岛）v1.8.0 — iOS 12 灵动岛风格刘海
+# DynamicPeninsula（灵动半岛）v1.9.0 — iOS 12 灵动岛风格刘海
 
 面向 iPhone 6 / iOS 12.5.7（rootful，arm64，Amethyst + Sileo）的 Theos 插件 + 独立设置 App。
 源码与自动构建：`https://github.com/ZMzwzh/DynamicPeninsula`（公开仓库，GitHub Actions 出包）
 
-## v1.8.0 新增与修复
-- **通知弹出位置下移**：通知不再贴顶铺满、不再盖住状态栏——改为悬浮卡片出现在刘海正下方（`y = 半岛厚度 + 6pt`，宽 = 屏宽-20/最多 440，高 98，四角圆角 28，带投影），约 5 秒后自动收回。
-- **按应用开启通知上岛（白名单）**：新偏好 `notifAllApps`（默认 YES）+ `notifApps`（bundle id 数组）。桌面 App「上岛内容」新增「允许所有应用的通知上岛」开关与「按应用开启通知上岛 ›」选择页：枚举已安装应用（LSApplicationWorkspace，含系统应用），每个应用独立开关；在列表里打开任意应用会自动切到白名单模式，只有勾选的应用通知会上岛。PreferenceLoader 同步新增 `notifAllApps` 开关。
-- **上滑关闭播放软件 →“吸入刘海”**：`SBMainWorkspace` 检测到正在播放的 App 退到后台时，用歌曲封面（无封面用 App 图标）做圆角卡片从屏幕中下部飞向刘海、缩小淡出，刘海弹性回弹并闪一下高光，随后显示播放中的音乐胶囊（律动条继续跳动）。
-- **修复放歌卡顿 / 闪烁 / 变小**：
-  - 元数据短暂为空（切歌瞬间、个别 App 间歇性不上报标题）4 秒内保留上一首信息，不再瞬间缩回待机小刘海；
-  - 封面数据暂时缺失时保留旧封面与旧 hash，不再反复触发重建；
-  - 音乐胶囊 / 展开音乐面板内容变化（歌名、歌手、封面、播放状态）改为**原地更新**（不拆子视图、不做 alpha 0→1 过渡），歌词加载、切歌、播放状态推送都不再闪烁；
-  - 去掉重建时把子视图 alpha 先置 0 再淡入的做法；
-  - `refreshMedia` 加 0.12s 合并去抖（Darwin + NSNotification 成串通知只查一次 NowPlaying）；
-  - 手电筒/Siri/录屏/静音轮询降到 0.6s，偏好兜底轮询降到 6s（Darwin 通知仍即时生效），减少播放时主线程与系统 IPC 开销；
-  - 封面解码完成时直接原地刷新可见封面。
-- **展开面板点封面进入正在播放的软件**：展开音乐面板后，轻点左侧专辑封面即通过 `LSApplicationWorkspace openApplicationWithBundleID:`（失败回退 `SBApplication launch`）拉起当前播放的 App，并自动收起面板；封面点击已从岛的收起手势中隔离。
-- **展开时加投影**：新增独立的 `islandShadow` 阴影层（位于岛正下方、跟随同一 frame/圆角/圆角遮罩，`shadowPath` 实时更新），仅在 `expanded` 时淡入（黑色阴影，opacity 0.55，radius 20，offset (0,12)）；岛本体仍保持裁剪圆角内容。
+## v1.9.0 新增与修复
+- **锁屏刘海变长 + 小锁动画**：锁屏时待机刘海宽度 +26pt（`frameForActivity` 在 `deviceLocked / lockAnimOpen` 时加宽，由 `renderAnimated` 的弹簧动画完成伸长/缩短）；小锁带“从上方落下 + 弹性放大 + 淡入”弹出动画；解锁时切换开锁图标并播放“上跳 + 放大回弹 + 旋转”开锁动画，约 2 秒动画结束后小锁消失、刘海缩短回原长。
+- **App 资源库（右边缘左滑打开）**：`DPAppLibraryView` 全屏覆盖层——模糊暗色背景（UIVisualEffectView Dark + 暗色遮罩）、大标题「App 资源库」与「完成」、搜索框（实时过滤）、双列瀑布流分类卡片（每张卡 3×3 迷你图标 + 分类名 + 超出显示 `+N`；按 `LSApplicationCategoryType` 归类并排序）、点卡片滑入分类详情页（返回按钮/右滑返回）、点 App 图标播放“图标放大铺满 + 资源库淡出”动画后打开 App、卡片与图标按压均有 iOS 18 风格回弹。进入动画为背景淡入 + 整体轻微缩放 + 卡片依次弹出。右上角「完成」、任意处右滑或打开 App 均可关闭；支持横竖屏重新布局。触发区为屏幕右边缘 28pt 透明热区（`UIScreenEdgePanGestureRecognizer`），开关 `appLibrary`。
+- **桌面删除 App 三选一**：hook `SBAlertItemsController -activateAlertItem:`，遇到 `SBDeleteIconAlertItem` 类弹框时接管，弹出「删除“XXX”？—— 从主屏幕移除（保留在 App 资源库）/ 删除 App / 取消」。从主屏幕移除走 `SBIconController removeIcon:compactFolder:`（回退 `removeIcon:` / `SBIconModel removeIcon:` / `removeIconForIdentifier:`）；删除 App 走 `LSApplicationWorkspace uninstallApplication:withOptions:`（回退 `uninstallApplication:completionHandler:` / `SBIconController uninstallIcon:animate:`）。开关 `deletePrompt`。
+- **手电筒检测重写（根因修复）**：查阅 iOS 12.1.2 `SBUIFlashlightController` 头文件确认该版本**没有 `isOn`**，只有 `level`（0=关，1/2/3=低/中/高）与私有 `_setFlashlightLevel:(float)`。`readFlashlightOn:fraction:` 综合三路来源：① `SBUIFlashlightController level` + KVC 取 `_flashlight`（AVFlashlight）的 `flashlightLevel` 连续亮度；② 独立 `AVFlashlight`；③ `AVCaptureDevice torchActive/torchLevel` 兜底。每 0.3s 轮询 + hooks（`_turnPowerOn`/`_turnPowerOff`/`setLevel:`/`turnFlashlightOnForReason:`/`turnFlashlightOffForReason:`）。检测到打开即竖直展开手电筒面板（300×152）可拖动调亮度；调光优先 `_setFlashlightLevel:` 连续无级，其次 `AVFlashlight setFlashlightLevel:error:`/`setFlashlightLevel:`，再退离散 `setLevel:`（1–3，不再误用 0=关闭）与 AVCaptureDevice。
+- **低电量模式 / 低电量提示**：新增 `DPActivityNotice` 临时提示胶囊（图标 + 文字，自动到期）。监听 `NSProcessInfoPowerStateDidChangeNotification` + 轮询 `lowPowerModeEnabled`：开启提示「低电量模式已开启」（黄色闪电），关闭提示「低电量模式已关闭」（绿色）；电量跌破 20% 提示「电量低于 20%，请及时充电」，回升提示「电量已恢复正常」。
+- **录屏检测加强与倒计时同步**：ReplayKit 在 SpringBoard 中延迟加载，改为拿到 `RPScreenRecorder` 后用 runtime 动态替换 IMP，hook `startRecordingWithMicrophoneEnabled:windowToRecord:systemRecording:handler:`、`startRecordingWithHandler:`、`startRecordingWithMicrophoneEnabled:handler:`、`startRecordingWithMicrophoneEnabled:cameraEnabled:streamingEnabled:captureEnabled:handler:` 以及全部 stop 方法。收到开始录屏请求（系统 3-2-1 倒计时开始）时岛上同步开始倒计时；`isRecording` 真变 YES 时把计时起点对齐此刻即 00:00 开始计时；未捕获到 start 时直接从 00:00 开始（不再补一个滞后的倒计时）。录屏胶囊轻点改为展开面板（含「停止录制」按钮），在面板里点按钮结束；轮询每 0.3s 一次并兼顾 `RPSystemRecordingIndicatorWindow`。
+- **通知位置彻底修复**：灵动半岛接管的通知（全开或白名单命中）不再调用系统横幅的 `%orig`，系统顶部横幅被抑制，只在刘海下方显示悬浮卡片（y = 半岛厚度 + 6pt，带阴影，点卡片打开对应 App，5 秒收回）；未被接管的系统横幅在 `observer:addBulletin:forFeed:playLightsAndSirens:withReply:` 之后以及每次 tick（1.2s）调用 `repositionSystemBanners`，运行时查找类名/根控制器名含 “Banner” 的系统横幅窗口并把其根视图整体下移 `半岛厚度 + 6pt`。
 
-## 保留功能（v1.7）
-半岛长度（120–320pt）/ 厚度（24–48pt）可调；Siri 跑马灯（8 个流动色彩光团 + 三层旋转亮边）；手电筒打开时半岛向下伸长并无级调亮度（轮询 + AVCaptureDevice 双通道，`SBUIFlashlightController` 兜底）；空闲长按只轻微回弹不弹计时面板；锁屏小锁完整显示（锁梁描边修复）；桌面 App「应用」按钮直接写 `/var/mobile/Library/Preferences` 并 Darwin 通知即时生效；充电提示约 4 秒后自动收回不常驻；手动旋转舞台横屏无黑块并居中；录屏 3-2-1 点击停止；音乐暂停保留/切歌/歌词；静音拨片铃铛 + 震动；iOS 16 竖向音量条；多任务圆点、来电通话、低电量、系统计时器。
+## 保留功能（v1.8）
+通知悬浮卡片与按应用白名单（`notifAllApps` / `notifApps` + 桌面 App 选择器）、音乐封面“吸入刘海”动画、原地更新修复放歌闪烁/变小/卡顿、展开面板点封面进播放软件、展开阴影、Siri 跑马灯（8 光团 + 三层亮边）、半岛长度/厚度可调、空闲长按不弹计时面板、充电提示约 4 秒收回、桌面 App「应用」按钮直接写全局 plist、手动旋转舞台横屏无黑块等。
 
 ## 结构
-- `Tweak.x` — SpringBoard 启动、`SBMainWorkspace`、`SBBulletinBannerController`、`SBUIFlashlightController`、`SBAssistantController`、`SBRingerHUDController`、`VolumeControl` hooks。
-- `DIIsland.h/.m` — 界面、几何、旋转 stage、手势、多活动/圆点、Siri 流光、阴影、音量 HUD、MediaRemote/歌词/CallKit/MobileTimer/ReplayKit/手电筒/静音/锁屏/电量/通知白名单。
-- `PrefsApp/` — 独立设置 App（原生界面 + 通知上岛应用选择器 + 应用按钮 + toast）。
+- `Tweak.x` — `SpringBoard`、`SBMainWorkspace`、`SBBulletinBannerController`（接管/下移）、`SBAlertItemsController`（删除三选一）、`SBUIFlashlightController`、`SBAssistantController`、`SBRingerHUDController`、`VolumeControl` hooks。
+- `DIIsland.h/.m` — 主界面、几何、旋转 stage、手势、活动/圆点、Siri 流光、阴影、音量 HUD、MediaRemote/歌词/CallKit/MobileTimer/ReplayKit（runtime 动态 hook）/手电筒/静音/锁屏/电量/低电量模式提示/通知白名单/App 资源库/删除弹框。
+- `PrefsApp/` — 独立设置 App。
 - `layout/.../DynamicPeninsula.plist` — 注入过滤与 PreferenceLoader 设置面板。
-- `.github/workflows/build.yml` — GitHub Actions（macos-latest + Theos + iPhoneOS14.5.sdk）构建 tweak 与 app 并打包 `.deb`。
+- `.github/workflows/build.yml` — GitHub Actions 构建并打包 `.deb`。
