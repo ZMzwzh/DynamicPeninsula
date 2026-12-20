@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <notify.h>
 
 static NSString *const kDPDomain = @"com.qwenwork.dynamicpeninsula";
@@ -16,6 +17,19 @@ static UIButton *gApplyButton = nil;
 static UIBarButtonItem *gApplyItem = nil;
 static UISlider *gLengthSlider = nil;
 static UISlider *gHeightSlider = nil;
+static UISwitch *gNotifAllSwitch = nil;
+static UILabel *gPickAppsLabel = nil;
+
+@class DPAppPickerViewController;
+@interface DPSettingsViewController : UIViewController
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UIView *card;
+@property (nonatomic, assign) CGFloat y;
+@property (nonatomic, assign) CGFloat rowY;
+- (void)applyTapped;
+- (void)openAppPicker;
+- (void)refreshNotifRows;
+@end
 
 static void dpRefreshApplyUI(void);
 
@@ -127,15 +141,12 @@ static void dpRefreshApplyUI(void) {
 static UIColor *dpCardColor(void) { return [UIColor whiteColor]; }
 static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:1.0]; }
 
-@interface DPSettingsViewController : UIViewController
-@property (nonatomic, strong) UIScrollView *scroll;
-@property (nonatomic, strong) UIView *card;
-@property (nonatomic, assign) CGFloat y;
-@property (nonatomic, assign) CGFloat rowY;
-- (void)applyTapped;
-@end
-
 @implementation DPSettingsViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self refreshNotifRows];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -217,7 +228,7 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
     [self.card addSubview:s];
 }
 
-- (void)addSwitchRow:(NSString *)title key:(NSString *)key def:(BOOL)def {
+- (UISwitch *)addSwitchRow:(NSString *)title key:(NSString *)key def:(BOOL)def {
     CGFloat h = 48.0, cw = 51.0, ch = 31.0;
     CGFloat w = self.card.bounds.size.width;
     UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16.0, self.rowY + (h - 22.0) / 2.0, w - 16.0 - cw - 30.0, 22.0)];
@@ -234,6 +245,38 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
     [self.card addSubview:sw];
     self.rowY += h;
     [self addSeparator];
+    return sw;
+}
+
+// 可点击的跳转行（右侧带详情文字 + ›）
+- (UILabel *)addDisclosureRow:(NSString *)title detail:(NSString *)detail action:(SEL)action {
+    CGFloat h = 50.0;
+    CGFloat w = self.card.bounds.size.width;
+    UILabel *l = [[UILabel alloc] initWithFrame:CGRectMake(16.0, self.rowY + (h - 22.0) / 2.0, w - 32.0 - 34.0, 22.0)];
+    l.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+    l.text = title;
+    [self.card addSubview:l];
+    UILabel *d = [[UILabel alloc] initWithFrame:CGRectMake(w - 16.0 - 190.0, self.rowY + (h - 22.0) / 2.0, 156.0, 22.0)];
+    d.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular];
+    d.textColor = [UIColor colorWithWhite:0.48 alpha:1.0];
+    d.textAlignment = NSTextAlignmentRight;
+    d.text = detail;
+    [self.card addSubview:d];
+    UILabel *chev = [[UILabel alloc] initWithFrame:CGRectMake(w - 30.0, self.rowY + (h - 22.0) / 2.0, 18.0, 22.0)];
+    chev.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightRegular];
+    chev.textColor = [UIColor colorWithWhite:0.70 alpha:1.0];
+    chev.textAlignment = NSTextAlignmentRight;
+    chev.text = @"›";
+    [self.card addSubview:chev];
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.frame = CGRectMake(0.0, self.rowY, w, h);
+    btn.backgroundColor = [UIColor clearColor];
+    btn.tag = 88001;
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self.card addSubview:btn];
+    self.rowY += h;
+    [self addSeparator];
+    return d;
 }
 
 - (UISlider *)addSliderRow:(NSString *)title key:(NSString *)key def:(double)def min:(double)mn max:(double)mx integer:(BOOL)integer {
@@ -362,8 +405,10 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
     [self beginCard];
     [self addSwitchRow:@"音乐播放上岛（暂停保留）" key:@"music" def:YES];
     [self addSwitchRow:@"展开面板显示歌词（在线获取）" key:@"lyrics" def:YES];
-    [self addSwitchRow:@"退出播放软件时飞入灵动岛" key:@"flyin" def:YES];
+    [self addSwitchRow:@"退出播放软件时吸入灵动岛" key:@"flyin" def:YES];
     [self addSwitchRow:@"通知消息上岛（微信/短信等）" key:@"notifications" def:YES];
+    gNotifAllSwitch = [self addSwitchRow:@"允许所有应用的通知上岛" key:@"notifAllApps" def:YES];
+    gPickAppsLabel = [self addDisclosureRow:@"按应用开启通知上岛" detail:@"已选 0 个" action:@selector(openAppPicker)];
     [self addSwitchRow:@"来电与通话上岛" key:@"calls" def:YES];
     [self addSwitchRow:@"低电量与充电上岛" key:@"battery" def:YES];
     [self addSwitchRow:@"计时器上岛（含系统时钟）" key:@"timer" def:YES];
@@ -400,6 +445,20 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
 
     self.rowY = 106.0;
     [self endCard];
+}
+
+- (void)refreshNotifRows {
+    if (gNotifAllSwitch) gNotifAllSwitch.on = dpBool(@"notifAllApps", YES);
+    NSArray *arr = dpDiskValue(@"notifApps");
+    NSUInteger cnt = [arr isKindOfClass:[NSArray class]] ? [(NSArray *)arr count] : 0;
+    if (gPickAppsLabel) {
+        gPickAppsLabel.text = [NSString stringWithFormat:@"已选 %lu 个", (unsigned long)cnt];
+    }
+}
+
+- (void)openAppPicker {
+    DPAppPickerViewController *vc = [[DPAppPickerViewController alloc] init];
+    [self.navigationController pushViewController:vc animated:YES];
 }
 
 - (void)applyTapped {
@@ -440,14 +499,169 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
 - (void)buildFooter {
     CGFloat w = self.scroll.bounds.size.width;
     if (w < 100.0) w = 375.0;
-    UILabel *f = [[UILabel alloc] initWithFrame:CGRectMake(28.0, self.y, w - 56.0, 190.0)];
+    UILabel *f = [[UILabel alloc] initWithFrame:CGRectMake(28.0, self.y, w - 56.0, 250.0)];
     f.numberOfLines = 0;
     f.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
     f.textColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-    f.text = @"手势：轻点活动直接展开（录屏中=停止录制）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹，不再弹出计时面板）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动），拖圆点回胶囊收回。\n\n手电筒打开时半岛会自动向下伸长，在面板上左右/上下拖动即可无级调节亮度，关闭手电筒自动收回。插上电源时刘海短暂显示充电提示约 4 秒后自动收回待机，不常驻。\n\n锁屏时刘海左侧显示完整小锁，解锁后播放开锁动画并回到待机。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
+    f.text = @"手势：轻点活动直接展开（录屏中=停止录制）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹，不再弹出计时面板）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动），拖圆点回胶囊收回。\n\n通知：消息到来时以悬浮卡片出现在刘海正下方（带投影），约 5 秒后自动收回；可在「按应用开启通知上岛」里逐个勾选要上岛的应用。\n\n音乐：展开面板后轻点歌曲封面即可进入正在播放的 App；退出播放软件时封面会“吸入”刘海并闪一下，随后显示播放胶囊。\n\n手电筒打开时半岛会自动向下伸长，在面板上左右/上下拖动即可无级调节亮度；插电后刘海短暂显示充电提示约 4 秒自动收回。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
     f.textAlignment = NSTextAlignmentLeft;
     [self.scroll addSubview:f];
-    self.y += 200.0;
+    self.y += 260.0;
+}
+
+@end
+
+#pragma mark - 通知上岛应用选择器
+
+static UIImage *dpAvatarForApp(NSString *name, NSString *bid) {
+    CGFloat side = 40.0;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(side, side), NO, 0.0);
+    NSUInteger hv = [bid hash];
+    CGFloat hue = (CGFloat)(hv % 360) / 360.0;
+    UIColor *bg = [UIColor colorWithHue:hue saturation:0.55 brightness:0.78 alpha:1.0];
+    [bg setFill];
+    [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, side, side) cornerRadius:9.0] fill];
+    NSString *letter = name.length ? [[name substringToIndex:1] uppercaseString] : @"?";
+    NSDictionary *attrs = @{ NSFontAttributeName: [UIFont systemFontOfSize:20.0 weight:UIFontWeightSemibold],
+                             NSForegroundColorAttributeName: [UIColor whiteColor] };
+    CGSize ls = [letter sizeWithAttributes:attrs];
+    [letter drawAtPoint:CGPointMake((side - ls.width) / 2.0, (side - ls.height) / 2.0) withAttributes:attrs];
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+// 通过 MobileCoreServices 的 LSApplicationWorkspace 枚举已安装应用（含系统应用）
+static NSArray *dpLoadInstalledApps(void) {
+    NSMutableArray *out = [NSMutableArray array];
+    @try {
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (!wsCls) return out;
+        SEL defSel = sel_registerName("defaultWorkspace");
+        if (![wsCls respondsToSelector:defSel]) return out;
+        id ws = ((id (*)(id, SEL))objc_msgSend)((id)wsCls, defSel);
+        if (!ws) return out;
+        SEL allSel = sel_registerName("allInstalledApplications");
+        if (![ws respondsToSelector:allSel]) allSel = sel_registerName("allApplications");
+        if (![ws respondsToSelector:allSel]) return out;
+        id list = ((id (*)(id, SEL))objc_msgSend)(ws, allSel);
+        if (![list isKindOfClass:[NSArray class]]) return out;
+        for (id p in (NSArray *)list) {
+            @try {
+                SEL bSel = sel_registerName("bundleIdentifier");
+                if (![p respondsToSelector:bSel]) continue;
+                id bv = ((id (*)(id, SEL))objc_msgSend)(p, bSel);
+                if (![bv isKindOfClass:[NSString class]] || [(NSString *)bv length] == 0) continue;
+                NSString *bid = bv;
+                if ([bid isEqualToString:@"com.qwenwork.dynamicpeninsula.prefsapp"]) continue;
+                NSString *type = nil;
+                SEL tSel = sel_registerName("applicationType");
+                if ([p respondsToSelector:tSel]) {
+                    id tv = ((id (*)(id, SEL))objc_msgSend)(p, tSel);
+                    if ([tv isKindOfClass:[NSString class]]) type = tv;
+                }
+                if (type && ![type isEqualToString:@"User"] && ![type isEqualToString:@"System"]) continue;
+                NSString *name = nil;
+                SEL shortSel = sel_registerName("localizedShortName");
+                if ([p respondsToSelector:shortSel]) {
+                    id v = ((id (*)(id, SEL))objc_msgSend)(p, shortSel);
+                    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) name = v;
+                }
+                if (name.length == 0) {
+                    SEL nSel = sel_registerName("localizedName");
+                    if ([p respondsToSelector:nSel]) {
+                        id v = ((id (*)(id, SEL))objc_msgSend)(p, nSel);
+                        if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) name = v;
+                    }
+                }
+                if (name.length == 0) name = bid;
+                [out addObject:@{ @"id": bid, @"name": name }];
+            } @catch (NSException *exception) {
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+    return out;
+}
+
+@interface DPAppPickerViewController : UITableViewController
+@property (nonatomic, strong) NSArray *apps;
+@property (nonatomic, strong) NSMutableSet *chosen;
+@end
+
+@implementation DPAppPickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"通知上岛应用";
+    dpReloadDisk();
+    id arr = dpDiskValue(@"notifApps");
+    self.chosen = [NSMutableSet set];
+    if ([arr isKindOfClass:[NSArray class]]) {
+        for (id v in (NSArray *)arr) {
+            if ([v isKindOfClass:[NSString class]]) [self.chosen addObject:v];
+        }
+    }
+    self.apps = dpLoadInstalledApps();
+    self.tableView.rowHeight = 58.0;
+    self.tableView.separatorInset = UIEdgeInsetsMake(0, 64, 0, 0);
+    self.tableView.tableFooterView = [[UIView alloc] initWithFrame:CGRectZero];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.apps.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return [NSString stringWithFormat:@"已选 %lu 个 · 开启任意应用会自动切到「仅所选应用上岛」", (unsigned long)self.chosen.count];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return @"「允许所有应用的通知上岛」打开时：所有应用通知都会上岛；关闭后：只有这里打开开关的应用，通知才会以灵动半岛卡片在刘海下方弹出。修改后回到上一页点「应用」生效。";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cid = @"dpAppCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.onTintColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1.0];
+        [sw addTarget:self action:@selector(appSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        cell.textLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.55 alpha:1.0];
+    }
+    NSDictionary *app = self.apps[(NSUInteger)indexPath.row];
+    NSString *bid = app[@"id"];
+    NSString *name = app[@"name"];
+    cell.textLabel.text = name;
+    cell.detailTextLabel.text = bid;
+    cell.imageView.image = dpAvatarForApp(name, bid);
+    UISwitch *sw = (UISwitch *)cell.accessoryView;
+    sw.on = [self.chosen containsObject:bid];
+    objc_setAssociatedObject(sw, "dpBid", bid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return cell;
+}
+
+- (void)appSwitchChanged:(UISwitch *)sw {
+    NSString *bid = objc_getAssociatedObject(sw, "dpBid");
+    if (!bid) return;
+    if (sw.isOn) {
+        [self.chosen addObject:bid];
+        // 开启具体应用时自动切到白名单模式，让该应用的通知立刻上岛
+        if (dpBool(@"notifAllApps", YES)) dpSetPref(@"notifAllApps", @NO);
+    } else {
+        [self.chosen removeObject:bid];
+    }
+    NSArray *arr = [[self.chosen allObjects] sortedArrayUsingSelector:@selector(compare:)];
+    dpSetPref(@"notifApps", arr);
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
 }
 
 @end

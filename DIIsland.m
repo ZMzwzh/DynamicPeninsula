@@ -1,4 +1,4 @@
-// DynamicPeninsula (灵动半岛) v1.7.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
+// DynamicPeninsula (灵动半岛) v1.8.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
 // Injected into SpringBoard. All private APIs are resolved dynamically and guarded.
 
 #import "DIIsland.h"
@@ -84,6 +84,12 @@ static NSString *dpStringIn(NSDictionary *pd, NSString *key, NSString *def) {
     if (!v) return def;
     if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
     return def;
+}
+
+static NSArray *dpArrayIn(NSDictionary *pd, NSString *key) {
+    id v = dpRawPref(pd, key);
+    if ([v isKindOfClass:[NSArray class]]) return (NSArray *)v;
+    return nil;
 }
 
 static CGFloat dpClamp(CGFloat v, CGFloat lo, CGFloat hi) {
@@ -571,6 +577,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) NSInteger prefIdleStyle;
 @property (nonatomic, assign) BOOL prefMusic;
 @property (nonatomic, assign) BOOL prefNotif;
+@property (nonatomic, assign) BOOL prefNotifAllApps;
+@property (nonatomic, strong) NSArray *prefNotifApps;
 @property (nonatomic, assign) BOOL prefCall;
 @property (nonatomic, assign) BOOL prefBattery;
 @property (nonatomic, assign) BOOL prefTimer;
@@ -602,6 +610,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL lyricsFetching;
 @property (nonatomic, strong) UILabel *lyricsLabel;
 @property (nonatomic, strong) NSMutableDictionary *lyricsCache;
+@property (nonatomic, assign) NSTimeInterval musicEmptySince;
+@property (nonatomic, assign) BOOL mediaRefreshScheduled;
+// in-place update refs (avoid tearing down the music UI on every metadata refresh)
+@property (nonatomic, weak) UIImageView *musicArtView;
+@property (nonatomic, weak) UILabel *musicTitleLabel;
+@property (nonatomic, weak) UILabel *musicArtistLabel;
+@property (nonatomic, weak) DPGlyphView *musicPlayGlyph;
 
 // timer (built-in quick timer)
 @property (nonatomic, assign) NSInteger timerState; // 0 none, 1 running, 2 finished
@@ -647,6 +662,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, strong) DPRootViewController *rootVC;
 @property (nonatomic, strong) UIView *rootView;
 @property (nonatomic, strong) UIView *stage;
+@property (nonatomic, strong) UIView *islandShadow;
 @property (nonatomic, assign) CGSize layoutSize;
 
 // Siri marquee glow
@@ -738,6 +754,10 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)setupDots;
 - (void)setupSystemTimer;
 - (void)setupMedia;
+- (void)fetchNowPlayingInfo;
+- (BOOL)updateCompactMusicInPlace;
+- (BOOL)updateExpandedMusicInPlace;
+- (void)openMusicApp;
 - (void)setupBattery;
 - (void)setupCalls;
 - (void)loadPrefs;
@@ -891,6 +911,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL en = dpBoolIn(pd, @"enabled", YES);
     BOOL mu = dpBoolIn(pd, @"music", YES);
     BOOL no = dpBoolIn(pd, @"notifications", YES);
+    BOOL na = dpBoolIn(pd, @"notifAllApps", YES);
+    NSArray *naList = dpArrayIn(pd, @"notifApps") ?: @[];
     BOOL ca = dpBoolIn(pd, @"calls", YES);
     BOOL ba = dpBoolIn(pd, @"battery", YES);
     BOOL ti = dpBoolIn(pd, @"timer", YES);
@@ -938,6 +960,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefIdleStyle = style;
     self.prefMusic = mu;
     self.prefNotif = no;
+    self.prefNotifAllApps = na;
+    self.prefNotifApps = naList;
     self.prefCall = ca;
     self.prefBattery = ba;
     self.prefTimer = ti;
@@ -977,6 +1001,19 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.stage = [[UIView alloc] initWithFrame:CGRectMake(0, 0, sz.width, sz.height)];
     self.stage.backgroundColor = [UIColor clearColor];
     [self.rootView addSubview:self.stage];
+
+    // 展开时的投影层：放在岛的正下方（同 frame），岛本身保持 clipsToBounds 裁剪圆角内容
+    self.islandShadow = [[UIView alloc] initWithFrame:CGRectMake((sz.width - 162.0) / 2.0, 0.0, 162.0, 32.0)];
+    self.islandShadow.backgroundColor = [UIColor blackColor];
+    self.islandShadow.userInteractionEnabled = NO;
+    self.islandShadow.alpha = 0.0;
+    self.islandShadow.hidden = YES;
+    self.islandShadow.layer.cornerRadius = 16.0;
+    self.islandShadow.layer.shadowColor = [UIColor blackColor].CGColor;
+    self.islandShadow.layer.shadowOpacity = 0.55;
+    self.islandShadow.layer.shadowRadius = 20.0;
+    self.islandShadow.layer.shadowOffset = CGSizeMake(0.0, 12.0);
+    [self.stage addSubview:self.islandShadow];
 
     self.island = [[UIView alloc] initWithFrame:CGRectMake((sz.width - 162.0) / 2.0, 0.0, 162.0, 32.0)];
     self.island.backgroundColor = [UIColor blackColor];
@@ -1109,10 +1146,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    // 子视图自己的点击手势（如展开面板里的歌曲封面）始终可响应
+    if (gestureRecognizer.view != self.island && [gestureRecognizer isKindOfClass:[UITapGestureRecognizer class]]) return YES;
     UIView *v = touch.view;
     while (v) {
         if ([v isKindOfClass:[UIControl class]]) return NO;
-        v = [v superview];
+        if (v.tag == 9001) return NO; // 专辑封面：交给它自己的点击（进入播放软件）
+        v = v.superview;
     }
     return YES;
 }
@@ -1142,6 +1182,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (CGFloat)cornerRadiusForActivity:(DPActivity)activity expanded:(BOOL)expanded {
     if (expanded) {
         if (activity == DPActivityFlashlight) return 38.0;
+        if (activity == DPActivityNotification) return 28.0;
         return 30.0;
     }
     if (activity == DPActivityNone) {
@@ -1154,6 +1195,10 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     // expanded drawers are attached to the top edge (bottom corners rounded);
     // floating capsule style keeps all four corners rounded
     if (expanded) {
+        if (activity == DPActivityNotification) {
+            // 悬浮通知卡片：四角圆角，位于刘海下方
+            return kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
+        }
         if (activity == DPActivityFlashlight && ![self isNotchStyle]) {
             return kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
         }
@@ -1234,6 +1279,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     CGFloat screenW = [self layoutWidth];
     if (screenW < 100.0) screenW = 375.0;
     if (expanded) {
+        if (activity == DPActivityNotification) {
+            // 通知：悬浮卡片整体下移，出现在刘海正下方一点（不贴顶、不遮状态栏）
+            CGFloat nw = MIN(screenW - 20.0, 440.0);
+            CGFloat nh = 98.0;
+            CGFloat ny = self.prefIdleHeight + 6.0;
+            return CGRectMake((screenW - nw) / 2.0, ny, nw, nh);
+        }
         if (activity == DPActivityFlashlight) {
             // 手电筒：半岛从顶部向下伸长的竖向面板（居中，比全宽抽屉窄）
             CGFloat pw = MIN(screenW - 72.0, 300.0);
@@ -1324,12 +1376,26 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
             base = [NSString stringWithFormat:@"%@-ringer-%d", m, (int)self.ringerMuted];
             break;
     }
-    return [NSString stringWithFormat:@"%d|%d|%d|%d|%d|%ld|%ld|%ld|%d|%d|%@|%@",
-            (int)self.prefIdleStyle, (int)round(self.prefIdleWidth), (int)round(self.prefIdleHeight),
+    // base (activity + content hash) comes first, separated by \x1f from the layout/state prefix,
+    // so renderAnimated: can tell "same music capsule, only content changed" and update in place.
+    return [NSString stringWithFormat:@"%@\x1f%d|%d|%d|%d|%d|%ld|%ld|%ld|%d|%d|%@",
+            base, (int)self.prefIdleStyle, (int)round(self.prefIdleWidth), (int)round(self.prefIdleHeight),
             (int)self.activityHidden, (int)self.prefCompactWidth,
             (long)self.splitCount, (long)self.dotRightKind, (long)self.dotLeftKind,
             (int)self.deviceLocked, (int)self.lockAnimOpen,
-            self.prefEqColor ?: @"", base];
+            self.prefEqColor ?: @""];
+}
+
+static NSString *dpSigBase(NSString *sig) {
+    if (!sig) return @"";
+    NSRange r = [sig rangeOfString:@"\x1f"];
+    return r.location == NSNotFound ? sig : [sig substringToIndex:r.location];
+}
+
+static NSString *dpSigPrefix(NSString *sig) {
+    if (!sig) return @"";
+    NSRange r = [sig rangeOfString:@"\x1f"];
+    return r.location == NSNotFound ? @"" : [sig substringFromIndex:r.location + 1];
 }
 
 // ---------------------------------------------------------------- render
@@ -1368,15 +1434,31 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
     DPActivity act = self.expanded ? self.expandedActivity : [self currentActivity];
     NSString *sig = [self signatureForActivity:act];
-    BOOL changed = ![self.renderKey isEqualToString:sig];
-    BOOL wasIdle = (self.renderKey == nil) || [self.renderKey rangeOfString:@"-none"].location != NSNotFound;
+    NSString *prevSig = self.renderKey;
+    BOOL changed = ![prevSig isEqualToString:sig];
+    BOOL wasIdle = (prevSig == nil) || [prevSig rangeOfString:@"-none"].location != NSNotFound;
     BOOL hidden = [self islandHiddenForActivity:act expanded:self.expanded];
     CGRect f = [self frameForActivity:act expanded:self.expanded];
 
+    // 同一首音乐胶囊/展开面板只是内容变化（歌名/封面/播放状态）时原地更新，不重建视图、不改 alpha，
+    // 这样刷新歌词、切歌、元数据推送都不会闪烁或缩一下。
+    BOOL inPlace = NO;
+    if (changed && prevSig) {
+        NSString *newBase = dpSigBase(sig);
+        NSString *prevBase = dpSigBase(prevSig);
+        if ([dpSigPrefix(prevSig) isEqualToString:dpSigPrefix(sig)]) {
+            if ([newBase hasPrefix:@"c-music-"] && [prevBase hasPrefix:@"c-music-"]) {
+                inPlace = [self updateCompactMusicInPlace];
+            } else if ([newBase hasPrefix:@"e-music-"] && [prevBase hasPrefix:@"e-music-"]) {
+                inPlace = [self updateExpandedMusicInPlace];
+            }
+        }
+    }
     if (changed) {
         self.renderKey = sig;
-        [self rebuildContentForActivity:act finalFrame:f];
-        for (UIView *v in self.island.subviews) v.alpha = 0.0;
+        if (!inPlace) {
+            [self rebuildContentForActivity:act finalFrame:f];
+        }
     }
 
     BOOL pop = changed && !self.expanded && wasIdle && (act != DPActivityNone) && !hidden;
@@ -1401,16 +1483,27 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
     void (^apply)(void) = ^{
         self.island.hidden = hidden;
+        CGFloat radius = [self cornerRadiusForActivity:act expanded:self.expanded];
+        CACornerMask masked = [self maskedCornersForActivity:act expanded:self.expanded];
         if (!hidden) {
             // Never assign a frame while the view carries a non-identity transform
             // (UIKit would derive the wrong bounds and the island ends up resized / offset).
             self.island.transform = CGAffineTransformIdentity;
             self.island.frame = f;
-            self.island.layer.cornerRadius = [self cornerRadiusForActivity:act expanded:self.expanded];
-            self.island.layer.maskedCorners = [self maskedCornersForActivity:act expanded:self.expanded];
+            self.island.layer.cornerRadius = radius;
+            self.island.layer.maskedCorners = masked;
         }
-        if (changed) {
-            for (UIView *v in self.island.subviews) v.alpha = 1.0;
+        if (self.islandShadow) {
+            // 展开时在岛下方加柔和投影（独立阴影层放在岛后面，岛本身仍裁剪圆角）
+            self.islandShadow.hidden = hidden;
+            if (!hidden) {
+                self.islandShadow.transform = CGAffineTransformIdentity;
+                self.islandShadow.frame = f;
+                self.islandShadow.layer.cornerRadius = radius;
+                self.islandShadow.layer.maskedCorners = masked;
+                self.islandShadow.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.islandShadow.bounds cornerRadius:radius].CGPath;
+            }
+            self.islandShadow.alpha = (self.expanded && !hidden) ? 1.0 : 0.0;
         }
         if (showR) {
             self.dotRight.frame = rDotFrame;
@@ -1466,6 +1559,10 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.levelFill = nil;
     self.levelKnob = nil;
     self.lyricsLabel = nil;
+    self.musicArtView = nil;
+    self.musicTitleLabel = nil;
+    self.musicArtistLabel = nil;
+    self.musicPlayGlyph = nil;
     CGFloat w = f.size.width, h = f.size.height;
     if (!self.expanded) {
         switch (activity) {
@@ -1536,17 +1633,33 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     CGFloat artSize = 24.0;
     UIImageView *art = [self iconViewWithImage:self.musicArt frame:CGRectMake(10.0, (h - artSize) / 2.0, artSize, artSize) radius:6.0 fallback:@"♪" fontSize:13.0];
     [self.island addSubview:art];
+    self.musicArtView = art;
     UILabel *title = dpLabel([UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium], [UIColor whiteColor]);
     title.frame = CGRectMake(40.0, 0, w - 40.0 - 36.0, h);
     title.center = CGPointMake(title.center.x, h / 2.0);
     title.text = self.musicTitle;
     [self.island addSubview:title];
+    self.musicTitleLabel = title;
     DPEqualizerView *eq = [[DPEqualizerView alloc] initWithFrame:CGRectMake(w - 28.0, (h - 14.0) / 2.0, 18.0, 14.0)];
     eq.playing = self.musicPlaying;
     [eq setBaseColor:[self eqColorForName:self.prefEqColor]];
     [self.island addSubview:eq];
     [eq advance];
     self.eqView = eq;
+}
+
+// 原地刷新紧凑音乐胶囊（标题/封面/播放状态），不重建子视图
+- (BOOL)updateCompactMusicInPlace {
+    if (!self.musicTitleLabel || !self.musicArtView) return NO;
+    if (![self.musicTitleLabel.text isEqualToString:self.musicTitle ?: @""]) {
+        self.musicTitleLabel.text = self.musicTitle;
+    }
+    if (self.musicArt) {
+        self.musicArtView.image = self.musicArt;
+        for (UIView *v in self.musicArtView.subviews) v.hidden = YES;
+    }
+    if (self.eqView) self.eqView.playing = self.musicPlaying;
+    return YES;
 }
 
 - (void)buildCompactTimerWidth:(CGFloat)w height:(CGFloat)h {
@@ -1639,7 +1752,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)buildExpandedMusicWidth:(CGFloat)w height:(CGFloat)h {
     CGFloat artSize = 50.0;
     UIImageView *art = [self iconViewWithImage:self.musicArt frame:CGRectMake(16.0, (h - artSize) / 2.0, artSize, artSize) radius:12.0 fallback:@"♪" fontSize:24.0];
+    // 封面可点击 → 进入正在播放的软件（tag 9001 让岛的点击手势放行给封面自己的点击手势）
+    art.userInteractionEnabled = YES;
+    art.tag = 9001;
+    UITapGestureRecognizer *artTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openMusicApp)];
+    artTap.cancelsTouchesInView = NO;
+    [art addGestureRecognizer:artTap];
     [self.island addSubview:art];
+    self.musicArtView = art;
 
     CGFloat textW = w - 80.0 - 160.0;
     if (textW < 90.0) textW = 90.0;
@@ -1648,11 +1768,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     title.frame = CGRectMake(80.0, 9.0, textW, 20.0);
     title.text = self.musicTitle.length ? self.musicTitle : @"未知歌曲";
     [self.island addSubview:title];
+    self.musicTitleLabel = title;
 
     UILabel *artist = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular], dpGrayText());
     artist.frame = CGRectMake(80.0, 29.0, textW, 16.0);
     artist.text = self.musicArtist.length ? self.musicArtist : @"未知艺术家";
     [self.island addSubview:artist];
+    self.musicArtistLabel = artist;
 
     UILabel *lyric = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.92 alpha:0.95]);
     lyric.numberOfLines = 2;
@@ -1671,6 +1793,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     play.center = CGPointMake(w - 74.0, h / 2.0);
     [play addTarget:self action:@selector(mediaPlayPause) forControlEvents:UIControlEventTouchUpInside];
     [self.island addSubview:play];
+    for (UIView *sv in play.subviews) {
+        if ([sv isKindOfClass:[DPGlyphView class]]) { self.musicPlayGlyph = (DPGlyphView *)sv; break; }
+    }
 
     DPControlButton *next = [DPControlButton glyphButton:DPGlyphNext background:dpFill() foreground:[UIColor whiteColor] diameter:34.0];
     next.center = CGPointMake(w - 22.0, h / 2.0);
@@ -1678,6 +1803,76 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self.island addSubview:next];
 
     [self updateLyricsDisplay];
+}
+
+// 原地刷新展开音乐面板（歌名/歌手/封面/播放按钮图标），避免切歌或播放状态变化时整块重建闪烁
+- (BOOL)updateExpandedMusicInPlace {
+    if (!self.musicTitleLabel || !self.musicArtView) return NO;
+    NSString *t = self.musicTitle.length ? self.musicTitle : @"未知歌曲";
+    if (![self.musicTitleLabel.text isEqualToString:t]) self.musicTitleLabel.text = t;
+    if (self.musicArtistLabel) {
+        NSString *a = self.musicArtist.length ? self.musicArtist : @"未知艺术家";
+        if (![self.musicArtistLabel.text isEqualToString:a]) self.musicArtistLabel.text = a;
+    }
+    if (self.musicArt) {
+        self.musicArtView.image = self.musicArt;
+        for (UIView *v in self.musicArtView.subviews) v.hidden = YES;
+    }
+    if (self.musicPlayGlyph) {
+        DPGlyph g = self.musicPlaying ? DPGlyphPause : DPGlyphPlay;
+        if (self.musicPlayGlyph.glyph != g) self.musicPlayGlyph.glyph = g;
+    }
+    [self updateLyricsDisplay];
+    return YES;
+}
+
+// 点击展开面板里的歌曲封面：跳到当前正在播放音乐的 App
+- (void)openMusicApp {
+    NSString *bid = self.musicBundleID;
+    if (bid.length == 0) return;
+    self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+    BOOL opened = NO;
+    @try {
+        Class ws = NSClassFromString(@"LSApplicationWorkspace");
+        if (!ws) {
+            dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+            ws = NSClassFromString(@"LSApplicationWorkspace");
+        }
+        SEL defSel = sel_registerName("defaultWorkspace");
+        SEL openSel = sel_registerName("openApplicationWithBundleID:");
+        if (ws && [ws respondsToSelector:defSel]) {
+            id workspace = ((id (*)(id, SEL))objc_msgSend)((id)ws, defSel);
+            if (workspace && [workspace respondsToSelector:openSel]) {
+                ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, openSel, bid);
+                opened = YES;
+            }
+        }
+    } @catch (NSException *exception) {
+        opened = NO;
+    }
+    if (!opened) {
+        @try {
+            Class ac = NSClassFromString(@"SBApplicationController");
+            SEL sh = sel_registerName("sharedInstance");
+            SEL appSel = sel_registerName("applicationWithBundleIdentifier:");
+            SEL launchSel = sel_registerName("launch");
+            if (ac && [ac respondsToSelector:sh]) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)((id)ac, sh);
+                if (inst && [inst respondsToSelector:appSel]) {
+                    id app = ((id (*)(id, SEL, id))objc_msgSend)(inst, appSel, bid);
+                    if (app && [app respondsToSelector:launchSel]) {
+                        ((void (*)(id, SEL))objc_msgSend)(app, launchSel);
+                    }
+                }
+            }
+        } @catch (NSException *exception) {
+        }
+    }
+    // 跳转后收起面板，避免展开抽屉遮挡目标 App 顶部
+    self.expanded = NO;
+    self.expandedActivity = DPActivityNone;
+    self.needsRender = YES;
+    [self renderAnimated:YES];
 }
 
 - (void)buildExpandedTimerWidth:(CGFloat)w height:(CGFloat)h {
@@ -2281,13 +2476,73 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     else dispatch_async(dispatch_get_main_queue(), work);
 }
 
+// 播放软件上滑退出到桌面：App 卡片被“吸入刘海”，刘海闪一下回弹，然后显示播放中的音乐胶囊
 - (void)playFlyInAnimation {
     if (!self.island || self.island.hidden || !self.window || self.window.hidden) return;
-    self.flyInUntil = [NSDate timeIntervalSinceReferenceDate] + 1.0;
+    self.flyInUntil = [NSDate timeIntervalSinceReferenceDate] + 1.3;
     self.needsRender = YES;
     [self renderAnimated:YES];
-    // 纯图层缩放弹入：不改 model transform，后续任何 frame 更新都不会被缩水
-    [self playIslandScaleBounceFrom:0.84 peak:1.10 settle:0.975 duration:0.78];
+
+    UIView *stage = self.stage;
+    if (!stage) return;
+    CGSize sz = stage.bounds.size;
+    CGRect islandF = self.island.frame;
+    CGPoint notchCenter = CGPointMake(CGRectGetMidX(islandF), CGRectGetMidY(islandF));
+
+    // 代表 App 的圆角小卡片（歌曲封面，没有则用 App 图标）从屏幕中下部飞向刘海、缩小并淡出
+    CGFloat tileSide = 62.0;
+    UIView *tile = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, tileSide, tileSide)];
+    tile.backgroundColor = [UIColor colorWithWhite:0.13 alpha:1.0];
+    tile.layer.cornerRadius = 15.0;
+    tile.layer.borderWidth = 1.0;
+    tile.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+    tile.clipsToBounds = YES;
+    tile.userInteractionEnabled = NO;
+    UIImage *img = self.musicArt ?: [self appIconForBundleID:self.musicBundleID];
+    UIImageView *tileIcon = [[UIImageView alloc] initWithFrame:tile.bounds];
+    tileIcon.contentMode = UIViewContentModeScaleAspectFill;
+    if (img) {
+        tileIcon.image = img;
+    } else {
+        UILabel *fl = dpLabel([UIFont systemFontOfSize:28.0 weight:UIFontWeightBold], [UIColor colorWithWhite:0.9 alpha:1.0]);
+        fl.textAlignment = NSTextAlignmentCenter;
+        fl.text = @"♪";
+        fl.frame = tileIcon.bounds;
+        [tileIcon addSubview:fl];
+    }
+    [tile addSubview:tileIcon];
+    tile.center = CGPointMake(sz.width / 2.0, sz.height * 0.56);
+    [stage addSubview:tile];
+
+    __weak DIIsland *weakSelf = self;
+    [UIView animateWithDuration:0.36 delay:0.02 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        tile.center = notchCenter;
+        tile.transform = CGAffineTransformMakeScale(0.10, 0.10);
+        tile.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        [tile removeFromSuperview];
+        DIIsland *ss = weakSelf;
+        if (!ss || !ss.island) return;
+        // 刘海“吞入”后的弹性回弹
+        [ss playIslandScaleBounceFrom:1.0 peak:1.16 settle:0.96 duration:0.58];
+        // 刘海表面闪一下高光
+        UIView *flash = [[UIView alloc] initWithFrame:ss.island.frame];
+        flash.backgroundColor = [UIColor whiteColor];
+        flash.alpha = 0.0;
+        flash.userInteractionEnabled = NO;
+        flash.layer.cornerRadius = ss.island.layer.cornerRadius;
+        flash.layer.maskedCorners = ss.island.layer.maskedCorners;
+        [ss.stage insertSubview:flash aboveSubview:ss.island];
+        [UIView animateWithDuration:0.13 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+            flash.alpha = 0.32;
+        } completion:^(BOOL f2) {
+            [UIView animateWithDuration:0.34 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+                flash.alpha = 0.0;
+            } completion:^(BOOL f3) {
+                [flash removeFromSuperview];
+            }];
+        }];
+    }];
 }
 
 // ---------------------------------------------------------------- media
@@ -2326,7 +2581,21 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
     return out ?: sq;
 }
 
+// 合并短时间内的多次刷新请求（Darwin 通知 + NSNotification 常成对/成串到达），避免卡顿
 - (void)refreshMedia {
+    if (!dpMRGetInfo) return;
+    if (self.mediaRefreshScheduled) return;
+    self.mediaRefreshScheduled = YES;
+    __weak DIIsland *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DIIsland *s0 = weakSelf;
+        if (!s0) return;
+        s0.mediaRefreshScheduled = NO;
+        [s0 fetchNowPlayingInfo];
+    });
+}
+
+- (void)fetchNowPlayingInfo {
     if (!dpMRGetInfo) return;
     __weak DIIsland *weakSelf = self;
     dpMRGetInfo(dispatch_get_main_queue(), ^(CFDictionaryRef info) {
@@ -2362,6 +2631,25 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         }
         __block BOOL changed = NO;
         BOOL trackChanged = NO;
+        NSTimeInterval nowT = [NSDate timeIntervalSinceReferenceDate];
+
+        // 元数据短暂为空（切歌 / 刷新瞬间 / 个别 App 间歇性不上报标题）：4 秒内保留上一首，
+        // 避免灵动岛瞬间缩回待机小刘海（变小）或内容清空再出现（闪烁）。
+        if (title.length == 0 && ss.musicTitle.length > 0) {
+            if (ss.musicEmptySince <= 0.0) ss.musicEmptySince = nowT;
+            if ((nowT - ss.musicEmptySince) < 4.0) {
+                title = ss.musicTitle;
+                artist = ss.musicArtist ?: @"";
+            } else {
+                ss.musicEmptySince = 0.0;
+            }
+        } else if (title.length > 0) {
+            ss.musicEmptySince = 0.0;
+        }
+        title = [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        artist = [artist stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        BOOL clearing = (title.length == 0);
+
         if (![title isEqualToString:ss.musicTitle ?: @""] || ![artist isEqualToString:ss.musicArtist ?: @""]) {
             ss.musicTitle = title;
             ss.musicArtist = artist;
@@ -2370,18 +2658,21 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
         }
         if (elapsed >= 0.0) {
             ss.musicElapsed = elapsed;
-            ss.musicInfoStamp = [NSDate timeIntervalSinceReferenceDate];
+            ss.musicInfoStamp = nowT;
         }
         if (duration > 0.0) ss.musicDuration = duration;
         if (trackChanged && title.length > 0 && ss.prefLyrics) {
             [ss fetchLyricsForTitle:title artist:artist];
         }
-        if (title.length == 0) {
+        if (clearing) {
             ss.lyricsLines = nil;
             ss.lyricsKey = nil;
             ss.lyricsFetching = NO;
         }
-        NSUInteger nh = art.length ? (art.length * 131 + 7) : 0;
+        // 封面：同一首歌里封面暂时缺失时保留旧封面，不把 hash 清零，避免反复重建导致闪烁
+        NSUInteger nh = ss.musicArtHash;
+        if (art.length > 0) nh = (NSUInteger)(art.length * 131 + 7);
+        else if (clearing) nh = 0;
         if (nh != ss.musicArtHash) {
             ss.musicArtHash = nh;
             changed = YES;
@@ -2398,6 +2689,12 @@ static UIImage *dpMakeSquareThumb(UIImage *img, CGFloat side) {
                         if (!s3) return;
                         if (s3.musicArtHash == nh) {
                             s3.musicArt = thumb;
+                            // 直接刷新可见封面，不必等下一次签名变化重建
+                            UIImageView *av = s3.musicArtView;
+                            if (av && thumb) {
+                                av.image = thumb;
+                                for (UIView *sv in av.subviews) sv.hidden = YES;
+                            }
                             s3.needsRender = YES;
                         }
                     });
@@ -3756,6 +4053,11 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     if (!self.started) return;
     void (^work)(void) = ^{
         if (!self.prefEnabled || !self.prefNotif) return;
+        // 按应用开启通知上岛：关闭「允许所有应用」后，只有勾选过的 App 通知才会上岛
+        if (!self.prefNotifAllApps) {
+            if (sectionID.length == 0) return;
+            if (![self.prefNotifApps containsObject:sectionID]) return;
+        }
         NSString *t = title.length ? title : [self appNameForBundleID:sectionID];
         if (t.length == 0) t = @"新通知";
         self.peek = @{ @"title": t, @"message": message ?: @"", @"section": sectionID ?: @"" };
@@ -3823,16 +4125,16 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 // ---------------------------------------------------------------- ticker
 - (void)onTick {
     self.tickCount++;
-    if (self.started) {
-        // 手电筒 / Siri 每个 tick（0.3s）轮询一次，响应更快且不依赖 hook 命中
+    if (self.started && (self.tickCount % 2) == 0) {
+        // 每 0.6s 轮询一次（手电筒 / Siri / 录屏 / 静音）：hook 负责即时响应，
+        // 降低轮询频率以减少播放音乐时的主线程/系统 IPC 开销
         [self pollTorchState];
         [self pollSiriState];
-    }
-    if ((self.tickCount % 2) == 0) {
         [self pollScreenRecording];
         [self pollTorchAndRinger];
     }
-    if ((self.tickCount % 10) == 0) {
+    if (self.started && (self.tickCount % 20) == 0) {
+        // 偏好文件兜底轮询降到 6s（Darwin 通知仍是即时生效的主通道）
         [self loadPrefs];
     }
     if (self.prefEnabled) {
