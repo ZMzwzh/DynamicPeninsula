@@ -15,6 +15,7 @@ include $(THEOS_MAKE_PATH)/tweak.mk
 
 APPLICATION_NAME = DynamicPeninsulaPrefs
 DynamicPeninsulaPrefs_FILES = PrefsApp/main.m
+DynamicPeninsulaPrefs_CFLAGS = -fobjc-arc
 DynamicPeninsulaPrefs_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
 DynamicPeninsulaPrefs_INSTALL_PATH = /Applications
 DynamicPeninsulaPrefs_RESOURCE_DIRS = PrefsApp/Resources
