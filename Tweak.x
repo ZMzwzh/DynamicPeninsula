@@ -2,7 +2,8 @@
 #import <objc/message.h>
 #import "DIIsland.h"
 
-static void dpForwardBulletin(id bulletin) {
+// 返回 YES：灵动半岛已接管这条通知（显示为刘海下方悬浮卡片），调用方跳过系统顶部横幅
+static BOOL dpForwardBulletin(id bulletin) {
     @try {
         NSString *title = nil, *message = nil, *section = nil;
         if ([bulletin respondsToSelector:@selector(title)]) title = [bulletin performSelector:@selector(title)];
@@ -11,8 +12,9 @@ static void dpForwardBulletin(id bulletin) {
         if (![title isKindOfClass:[NSString class]]) title = nil;
         if (![message isKindOfClass:[NSString class]]) message = nil;
         if (![section isKindOfClass:[NSString class]]) section = nil;
-        [[DIIsland shared] handleBulletinTitle:title message:message sectionID:section];
+        return [[DIIsland shared] handleBulletinTitle:title message:message sectionID:section];
     } @catch (NSException *exception) {
+        return NO;
     }
 }
 
@@ -61,12 +63,29 @@ static BOOL dpProcessStateIsForeground(id state) {
 
 %hook SBBulletinBannerController
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed {
+    // 岛已接管 → 不再弹系统顶部横幅；未接管 → 保留系统横幅并把它整体下移到刘海下方
+    if (dpForwardBulletin(bulletin)) return;
     %orig;
-    dpForwardBulletin(bulletin);
+    [[DIIsland shared] repositionSystemBanners];
 }
 - (void)observer:(id)observer addBulletin:(id)bulletin forFeed:(unsigned long long)feed playLightsAndSirens:(BOOL)playLightsAndSirens withReply:(id)reply {
+    if (dpForwardBulletin(bulletin)) return;
     %orig;
-    dpForwardBulletin(bulletin);
+    [[DIIsland shared] repositionSystemBanners];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[DIIsland shared] repositionSystemBanners];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [[DIIsland shared] repositionSystemBanners];
+    });
+}
+%end
+
+// 桌面「×」删除 App：拦截系统确认弹框，改为「从主屏幕移除 / 删除 App / 取消」三选一
+%hook SBAlertItemsController
+- (void)activateAlertItem:(id)alertItem {
+    if ([[DIIsland shared] interceptDeleteAlertItem:alertItem]) return;
+    %orig;
 }
 %end
 
@@ -78,6 +97,14 @@ static BOOL dpProcessStateIsForeground(id state) {
     [[DIIsland shared] handleTorchPowerChanged:YES];
 }
 - (void)_turnPowerOff {
+    %orig;
+    [[DIIsland shared] handleTorchPowerChanged:NO];
+}
+- (void)turnFlashlightOnForReason:(id)reason {
+    %orig;
+    [[DIIsland shared] handleTorchPowerChanged:YES];
+}
+- (void)turnFlashlightOffForReason:(id)reason {
     %orig;
     [[DIIsland shared] handleTorchPowerChanged:NO];
 }

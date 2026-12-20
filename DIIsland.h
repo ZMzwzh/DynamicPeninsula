@@ -3,7 +3,11 @@
 @interface DIIsland : NSObject
 + (instancetype)shared;
 - (void)start;
-- (void)handleBulletinTitle:(NSString *)title message:(NSString *)message sectionID:(NSString *)sectionID;
+- (BOOL)handleBulletinTitle:(NSString *)title message:(NSString *)message sectionID:(NSString *)sectionID;
+- (void)repositionSystemBanners;
+- (BOOL)interceptDeleteAlertItem:(id)item;
+- (void)handleRecordingRequested;
+- (void)handleRecordingStopped;
 - (void)handleAppDidEnterBackground:(NSString *)bundleID;
 - (void)refreshMedia;
 - (void)handleTorchPowerChanged:(BOOL)on;

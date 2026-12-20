@@ -427,6 +427,8 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
     [self addSwitchRow:@"静音拨片提示（铃铛 + 震动）" key:@"ringer" def:YES];
     [self addSwitchRow:@"音量条替换为 iOS 16 竖向样式" key:@"volumeHUD" def:YES];
     [self addSwitchRow:@"Siri 跑马灯边缘光效" key:@"siri" def:YES];
+    [self addSwitchRow:@"App 资源库（右边缘左滑打开）" key:@"appLibrary" def:YES];
+    [self addSwitchRow:@"桌面删除 App 时询问（移除/删除）" key:@"deletePrompt" def:YES];
     [self endCard];
 }
 
@@ -503,14 +505,14 @@ static UIColor *dpBgColor(void) { return [UIColor colorWithRed:0.95 green:0.95 b
 - (void)buildFooter {
     CGFloat w = self.scroll.bounds.size.width;
     if (w < 100.0) w = 375.0;
-    UILabel *f = [[UILabel alloc] initWithFrame:CGRectMake(28.0, self.y, w - 56.0, 250.0)];
+    UILabel *f = [[UILabel alloc] initWithFrame:CGRectMake(28.0, self.y, w - 56.0, 420.0)];
     f.numberOfLines = 0;
     f.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
     f.textColor = [UIColor colorWithWhite:0.45 alpha:1.0];
-    f.text = @"手势：轻点活动直接展开（录屏中=停止录制）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹，不再弹出计时面板）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动），拖圆点回胶囊收回。\n\n通知：消息到来时以悬浮卡片出现在刘海正下方（带投影），约 5 秒后自动收回；可在「按应用开启通知上岛」里逐个勾选要上岛的应用。\n\n音乐：展开面板后轻点歌曲封面即可进入正在播放的 App；退出播放软件时封面会“吸入”刘海并闪一下，随后显示播放胶囊。\n\n手电筒打开时半岛会自动向下伸长，在面板上左右/上下拖动即可无级调节亮度；插电后刘海短暂显示充电提示约 4 秒自动收回。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
+    f.text = @"手势：轻点活动直接展开（录屏中轻点=展开面板，在面板里点「停止录制」结束）；轻点空闲刘海小幅弹一下；有活动时长按展开详情（空闲长按只轻微回弹）；上滑收起；侧滑隐藏 / 右向左恢复；外向滑拆出多任务圆点（最多 3 活动）。\n\n锁屏：刘海变长并有动画，小锁弹出；解锁时播放开锁动画，结束后小锁消失、刘海恢复原长。\n\n通知：岛接管时不再弹系统顶部横幅，改为刘海正下方悬浮卡片（带投影，约 5 秒收回，点卡片打开对应 App）；未接管的系统横幅也会被下移到刘海下方。\n\n音乐：展开面板后轻点歌曲封面即可进入正在播放的 App；退出播放软件时封面会“吸入”刘海并闪一下，随后显示播放胶囊。\n\n手电筒：打开后半岛竖直伸长成亮度面板，左右/上下拖动无级调节亮度。低电量模式开启/关闭、电量低于 20% 及恢复时都会有短暂提示胶囊。\n\n录屏：检测到开始录屏时与系统 3-2-1 倒计时同步，倒计时结束后从 00:00 计时；轻点刘海展开后点「停止录制」。\n\nApp 资源库：从屏幕右边缘向左滑打开（模糊背景 + 分类卡片 + 搜索 + 打开 App 缩放动画；右上角「完成」或右滑关闭）。桌面删除 App 时可选择「从主屏幕移除」或「删除 App」。\n\n注意：本页修改后需要点「应用」或「应用设置」才会写入；应用会自动保存到 /var/mobile/Library/Preferences 并通知桌面立即重载，无需注销。";
     f.textAlignment = NSTextAlignmentLeft;
     [self.scroll addSubview:f];
-    self.y += 260.0;
+    self.y += 430.0;
 }
 
 @end

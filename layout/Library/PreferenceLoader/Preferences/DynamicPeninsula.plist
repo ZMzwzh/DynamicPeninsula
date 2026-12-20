@@ -109,7 +109,7 @@
 				<key>label</key>
 				<string>上岛内容</string>
 				<key>footerText</key>
-				<string>音乐：读取系统正在播放，暂停时也保留歌曲胶囊；展开可上一首/暂停/下一首并显示歌词（网易云公开接口获取，离线或失败时显示“正在播放”），轻点展开面板里的歌曲封面可直接进入正在播放的软件；从播放软件上滑退到桌面时封面被吸入刘海并展示封面与单色系渐变律动。通知：微信/短信等，以悬浮卡片在刘海下方弹出（带阴影），可在桌面 App 里按应用单独开关上岛。通话：CallKit。电量：插电后短暂显示充电提示约 4 秒即自动收回待机（不常驻）/ 低电量≤20% 时提示。计时：系统时钟计时器。录屏：真正的系统录屏开始时上岛 3-2-1 倒计时，轻点胶囊停止录制。手电筒：打开时半岛向下伸长成亮度面板（每 0.3 秒轮询 + AVCaptureDevice 无级调光），在面板上左右/上下拖动即可调亮度，关闭自动收回。静音拨片：不展开，胶囊略变大，左铃铛右状态，同时震动并隐藏系统静音图标。锁屏小锁在刘海左侧（完整显示），解锁开锁动画约 2 秒。音量键：替换为 iOS 16 风格竖向音量条（左侧悬浮，弹簧动画）。横屏自动居中。</string>
+				<string>音乐：读取系统正在播放，暂停时也保留歌曲胶囊；展开可上一首/暂停/下一首并显示歌词（网易云公开接口获取，离线或失败时显示“正在播放”），轻点展开面板里的歌曲封面可直接进入正在播放的软件；从播放软件上滑退到桌面时封面被吸入刘海并展示封面与单色系渐变律动。通知：微信/短信等，由岛上接管时不再弹系统顶部横幅，改为刘海正下方悬浮卡片（带阴影，点卡片打开 App），可在桌面 App 里按应用单独开关上岛；未接管的系统横幅也会下移到刘海下方。通话：CallKit。电量：插电后短暂显示充电提示约 4 秒即自动收回待机（不常驻）/ 低电量≤20% 持续提示；低电量模式开启/关闭、电量跌破/回升 20% 均有短暂提示胶囊。录屏：收到开始录屏请求即与系统 3-2-1 倒计时同步，真正开始后从 00:00 计时；轻点刘海展开，在面板里点“停止录制”结束。手电筒：打开时半岛竖直伸长成亮度面板（每 0.3 秒轮询 SBUIFlashlightController level/AVFlashlight + AVCaptureDevice 兜底，_setFlashlightLevel: 无级调光），在面板上左右/上下拖动即可调亮度，关闭自动收回。静音拨片：不展开，胶囊略变大，左铃铛右状态，同时震动并隐藏系统静音图标。锁屏：刘海变长（有动画），小锁弹出出现；解锁播放开锁动画约 2 秒后小锁消失、刘海恢复原长。音量键：替换为 iOS 16 风格竖向音量条（左侧悬浮，弹簧动画）。横屏自动居中。</string>
 			</dict>
 			<dict>
 				<key>cell</key>
@@ -200,6 +200,30 @@
 				<string>Siri 跑马灯边缘光效（流动光团 + 旋转亮边）</string>
 				<key>key</key>
 				<string>siri</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>App 资源库（屏幕右边缘向左滑打开）</string>
+				<key>key</key>
+				<string>appLibrary</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<true/>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSwitchCell</string>
+				<key>label</key>
+				<string>桌面删除 App 时询问（从主屏幕移除 / 删除 App）</string>
+				<key>key</key>
+				<string>deletePrompt</string>
 				<key>defaults</key>
 				<string>com.qwenwork.dynamicpeninsula</string>
 				<key>default</key>

@@ -1,4 +1,4 @@
-// DynamicPeninsula (灵动半岛) v1.8.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
+// DynamicPeninsula (灵动半岛) v1.9.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
 // Injected into SpringBoard. All private APIs are resolved dynamically and guarded.
 
 #import "DIIsland.h"
@@ -26,7 +26,8 @@ typedef NS_ENUM(NSInteger, DPActivity) {
     DPActivityLowBattery,
     DPActivityRecording,
     DPActivityFlashlight,
-    DPActivityRinger
+    DPActivityRinger,
+    DPActivityNotice
 };
 
 // idle styles
@@ -544,6 +545,33 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     });
 }
 
+// ---------------------------------------------------------------- App Library view (interface early so DIIsland can alloc it)
+@interface DPAppLibraryView : UIView <UITextFieldDelegate>
+@property (nonatomic, copy) UIImage *(^iconProvider)(NSString *bid);
+@property (nonatomic, copy) void (^onLaunch)(NSString *bid);
+@property (nonatomic, strong) NSArray *entries;
+@property (nonatomic, strong) UIVisualEffectView *blur;
+@property (nonatomic, strong) UIView *dim;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UIButton *doneButton;
+@property (nonatomic, strong) UITextField *searchField;
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UIView *content;
+@property (nonatomic, strong) NSMutableArray *cards;
+@property (nonatomic, strong) UIScrollView *resultsScroll;
+@property (nonatomic, strong) UIView *detailView;
+@property (nonatomic, strong) UIButton *backButton;
+@property (nonatomic, strong) UILabel *detailTitleLabel;
+@property (nonatomic, strong) UIScrollView *detailScroll;
+@property (nonatomic, copy) NSString *detailCategory;
+@property (nonatomic, strong) NSArray *detailApps;
+@property (nonatomic, assign) BOOL built;
+- (instancetype)initWithFrame:(CGRect)frame iconProvider:(UIImage *(^)(NSString *bid))provider onLaunch:(void (^)(NSString *bid))onLaunch;
+- (void)showAnimated;
+- (void)dismissAnimated;
+- (void)relayout;
+@end
+
 // ---------------------------------------------------------------- DIIsland
 @interface DIIsland () <CXCallObserverDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, strong) DPWindow *window;
@@ -658,6 +686,23 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 // fly-in
 @property (nonatomic, assign) NSTimeInterval flyInUntil;
 
+// screen recording sync (countdown starts when the system countdown starts)
+@property (nonatomic, assign) BOOL recPending;
+
+// transient notice pill (low power mode / low battery prompts)
+@property (nonatomic, strong) NSString *noticeText;
+@property (nonatomic, assign) DPGlyph noticeGlyph;
+@property (nonatomic, strong) UIColor *noticeColor;
+@property (nonatomic, assign) NSTimeInterval noticeUntil;
+@property (nonatomic, assign) BOOL lowPowerModeOn;
+
+// app library overlay + home-screen delete prompt
+@property (nonatomic, strong) UIView *appLibHotZone;
+@property (nonatomic, strong) DPAppLibraryView *appLibrary;
+@property (nonatomic, assign) BOOL appLibraryBuilt;
+@property (nonatomic, strong) NSArray *appLibEntries;
+@property (nonatomic, copy) NSString *lastBulletinSection;
+
 // root / layout (manual rotation: fixed portrait window + rotated stage view -> no black blocks)
 @property (nonatomic, strong) DPRootViewController *rootVC;
 @property (nonatomic, strong) UIView *rootView;
@@ -667,6 +712,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 // Siri marquee glow
 @property (nonatomic, assign) BOOL prefSiri;
+@property (nonatomic, assign) BOOL prefAppLibrary;
+@property (nonatomic, assign) BOOL prefDeletePrompt;
 @property (nonatomic, assign) BOOL siriActive;
 @property (nonatomic, strong) UIView *siriGlow;
 @property (nonatomic, strong) CAGradientLayer *siriGradient;
@@ -837,7 +884,94 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (NSString *)appNameForBundleID:(NSString *)bundleID;
 - (UIImage *)appIconForBundleID:(NSString *)bundleID;
 - (UIImageView *)iconViewWithImage:(UIImage *)image frame:(CGRect)frame radius:(CGFloat)radius fallback:(NSString *)fallback fontSize:(CGFloat)fontSize;
+// v1.9 additions
+- (BOOL)readFlashlightOn:(BOOL *)outOn fraction:(CGFloat *)outFrac;
+- (void)showNoticeText:(NSString *)text glyph:(DPGlyph)glyph color:(UIColor *)color duration:(NSTimeInterval)duration;
+- (void)handleLowPowerModeIfChanged;
+- (void)pollLowPowerMode;
+- (void)handleRecordingRequested;
+- (void)handleRecordingStopped;
+- (void)buildCompactNoticeWidth:(CGFloat)w height:(CGFloat)h;
+- (void)openAppWithBundleID:(NSString *)bid;
+- (void)repositionSystemBanners;
+- (void)setupAppLibrary;
+- (void)showAppLibrary;
+- (void)hideAppLibraryAnimated;
+- (void)relayoutAppLibrary;
+- (BOOL)interceptDeleteAlertItem:(id)item;
+- (void)presentDeleteChoiceForApp:(NSString *)name bundleID:(NSString *)bid icon:(id)icon;
+- (void)uninstallAppWithBundleID:(NSString *)bid icon:(id)icon;
+- (BOOL)removeIconFromHomeScreen:(id)icon bundleID:(NSString *)bid;
+- (void)onAppLibEdgePan:(UIScreenEdgePanGestureRecognizer *)recognizer;
 @end
+
+// ReplayKit.framework 在 SpringBoard 里是延迟加载的（首次用到录屏时才加载），静态 Logos hook 可能挂不上，
+// 所以在拿到 RPScreenRecorder 后用 runtime 动态替换 start/stop 方法的 IMP。
+static void (*dpOrigRecStartWin)(id, SEL, BOOL, id, BOOL, id) = NULL;
+static void (*dpOrigRecStartH)(id, SEL, id) = NULL;
+static void (*dpOrigRecStartMicH)(id, SEL, BOOL, id) = NULL;
+static void (*dpOrigRecStart5)(id, SEL, BOOL, BOOL, BOOL, BOOL, id) = NULL;
+static void (*dpOrigRecStopH)(id, SEL, id) = NULL;
+static void (*dpOrigRecStopSys)(id, SEL, id) = NULL;
+static void (*dpOrigRecStopSave)(id, SEL, id) = NULL;
+
+static void dpHookRecStartWin(id self_, SEL _cmd, BOOL mic, id win, BOOL sys, id handler) {
+    if (dpOrigRecStartWin) dpOrigRecStartWin(self_, _cmd, mic, win, sys, handler);
+    [[DIIsland shared] handleRecordingRequested];
+}
+static void dpHookRecStartH(id self_, SEL _cmd, id handler) {
+    if (dpOrigRecStartH) dpOrigRecStartH(self_, _cmd, handler);
+    [[DIIsland shared] handleRecordingRequested];
+}
+static void dpHookRecStartMicH(id self_, SEL _cmd, BOOL mic, id handler) {
+    if (dpOrigRecStartMicH) dpOrigRecStartMicH(self_, _cmd, mic, handler);
+    [[DIIsland shared] handleRecordingRequested];
+}
+static void dpHookRecStart5(id self_, SEL _cmd, BOOL mic, BOOL cam, BOOL stream, BOOL capture, id handler) {
+    if (dpOrigRecStart5) dpOrigRecStart5(self_, _cmd, mic, cam, stream, capture, handler);
+    [[DIIsland shared] handleRecordingRequested];
+}
+static void dpHookRecStopH(id self_, SEL _cmd, id handler) {
+    if (dpOrigRecStopH) dpOrigRecStopH(self_, _cmd, handler);
+    [[DIIsland shared] handleRecordingStopped];
+}
+static void dpHookRecStopSys(id self_, SEL _cmd, id handler) {
+    if (dpOrigRecStopSys) dpOrigRecStopSys(self_, _cmd, handler);
+    [[DIIsland shared] handleRecordingStopped];
+}
+static void dpHookRecStopSave(id self_, SEL _cmd, id handler) {
+    if (dpOrigRecStopSave) dpOrigRecStopSave(self_, _cmd, handler);
+    [[DIIsland shared] handleRecordingStopped];
+}
+
+static void dpInstallRecorderHooks(id rec) {
+    static BOOL installed = NO;
+    if (installed || !rec) return;
+    installed = YES;
+    Class cls = object_getClass(rec);
+    Method m;
+    if ((m = class_getInstanceMethod(cls, sel_registerName("startRecordingWithMicrophoneEnabled:windowToRecord:systemRecording:handler:")))) {
+        dpOrigRecStartWin = (void *)method_setImplementation(m, (IMP)dpHookRecStartWin);
+    }
+    if ((m = class_getInstanceMethod(cls, sel_registerName("startRecordingWithHandler:")))) {
+        dpOrigRecStartH = (void *)method_setImplementation(m, (IMP)dpHookRecStartH);
+    }
+    if ((m = class_getInstanceMethod(cls, sel_registerName("startRecordingWithMicrophoneEnabled:handler:")))) {
+        dpOrigRecStartMicH = (void *)method_setImplementation(m, (IMP)dpHookRecStartMicH);
+    }
+    if ((m = class_getInstanceMethod(cls, sel_registerName("startRecordingWithMicrophoneEnabled:cameraEnabled:streamingEnabled:captureEnabled:handler:")))) {
+        dpOrigRecStart5 = (void *)method_setImplementation(m, (IMP)dpHookRecStart5);
+    }
+    if ((m = class_getInstanceMethod(cls, sel_registerName("stopRecordingWithHandler:")))) {
+        dpOrigRecStopH = (void *)method_setImplementation(m, (IMP)dpHookRecStopH);
+    }
+    if ((m = class_getInstanceMethod(cls, sel_registerName("stopSystemRecording:")))) {
+        dpOrigRecStopSys = (void *)method_setImplementation(m, (IMP)dpHookRecStopSys);
+    }
+    if ((m = class_getInstanceMethod(cls, sel_registerName("stopRecordingAndSaveToCameraRoll:")))) {
+        dpOrigRecStopSave = (void *)method_setImplementation(m, (IMP)dpHookRecStopSave);
+    }
+}
 
 @implementation DIIsland
 
@@ -859,6 +993,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         _prefIdleWidth = 162.0;
         _prefIdleHeight = 32.0;
         _prefEqColor = @"pink";
+        _prefAppLibrary = YES;
+        _prefDeletePrompt = YES;
+        _noticeGlyph = DPGlyphBolt;
         _timerState = 0;
         _batteryLevel = -1.0f;
     }
@@ -923,6 +1060,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     BOOL vh = dpBoolIn(pd, @"volumeHUD", YES);
     BOOL ly = dpBoolIn(pd, @"lyrics", YES);
     BOOL si = dpBoolIn(pd, @"siri", YES);
+    BOOL al = dpBoolIn(pd, @"appLibrary", YES);
+    BOOL dp = dpBoolIn(pd, @"deletePrompt", YES);
     NSString *eq = dpStringIn(pd, @"eqColor", @"pink");
     NSString *st = dpStringIn(pd, @"idleStyle", @"notch13");
     NSInteger style = DPIdleStyleNotch13;
@@ -953,6 +1092,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
                    (ba != self.prefBattery) || (ti != self.prefTimer) || (rc != self.prefRecording) ||
                    (fi != self.prefFlyIn) || (fl != self.prefFlashlight) || (ri != self.prefRinger) ||
                    (vh != self.prefVolumeHUD) || (ly != self.prefLyrics) || (si != self.prefSiri) ||
+                   (al != self.prefAppLibrary) || (dp != self.prefDeletePrompt) ||
                    ![eq isEqualToString:self.prefEqColor ?: @""] ||
                    (legacyCapsuleW != self.prefCompactWidth) || (ac != self.prefAutoCollapse) ||
                    (cw != self.prefIdleWidth) || (ih != self.prefIdleHeight);
@@ -972,6 +1112,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefVolumeHUD = vh;
     self.prefLyrics = ly;
     self.prefSiri = si;
+    self.prefAppLibrary = al;
+    self.prefDeletePrompt = dp;
     self.prefEqColor = eq;
     self.prefCompactWidth = legacyCapsuleW;
     self.prefAutoCollapse = ac;
@@ -979,6 +1121,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefIdleHeight = ih;
     if (changed) self.needsRender = YES;
     if (!si && self.siriActive) [self handleSiriActiveChanged:NO];
+    if (self.appLibHotZone) self.appLibHotZone.hidden = !al;
+    if (!al && self.appLibrary && !self.appLibrary.hidden) [self hideAppLibraryAnimated];
 }
 
 // ---------------------------------------------------------------- window
@@ -1063,6 +1207,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self.island addGestureRecognizer:pan];
     // 拖动不需要等待长按失败：手电筒面板上按下即可立即拖动调亮度
     [swUp requireGestureRecognizerToFail:press];
+
+    [self setupAppLibrary];
 }
 
 - (void)rootViewDidLayout {
@@ -1109,6 +1255,11 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         self.needsRender = YES;
         [self renderAnimated:NO];
     }
+    // 让右边缘热区与 App 资源库跟随新的 stage 尺寸
+    if (self.appLibHotZone) {
+        self.appLibHotZone.frame = CGRectMake(sz.width - 28.0, 70.0, 28.0, MAX(80.0, sz.height - 180.0));
+    }
+    if (self.appLibrary && !self.appLibrary.hidden) [self relayoutAppLibrary];
 }
 
 - (CGFloat)layoutWidth {
@@ -1138,7 +1289,11 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 - (BOOL)isInteractiveAtPoint:(CGPoint)point {
     if (!self.window || self.window.hidden || !self.stage) return NO;
+    // 正在显示我们自己的弹框（删除选择）或 App 资源库：整屏可交互
+    if (self.rootVC.presentedViewController) return YES;
+    if (self.appLibrary && !self.appLibrary.hidden) return YES;
     CGPoint p = [self.rootView convertPoint:point toView:self.stage];
+    if (self.appLibHotZone && !self.appLibHotZone.hidden && CGRectContainsPoint(self.appLibHotZone.frame, p)) return YES;
     if (!self.island.hidden && CGRectContainsPoint(self.island.frame, p)) return YES;
     if (self.dotRight && !self.dotRight.hidden && CGRectContainsPoint(self.dotRight.frame, p)) return YES;
     if (self.dotLeft && !self.dotLeft.hidden && CGRectContainsPoint(self.dotLeft.frame, p)) return YES;
@@ -1268,6 +1423,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     if (!self.prefEnabled) return DPActivityNone;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (self.prefRinger && self.ringerUntil > now) return DPActivityRinger;
+    if (self.noticeText.length > 0 && self.noticeUntil > now) return DPActivityNotice;
     if (self.prefNotif && self.peek) return DPActivityNotification;
     // 充电提示：插电后短暂出现几秒，随后自动消失，不再常驻
     if (self.prefBattery && self.charging && self.chargingPeekUntil > now) return DPActivityCharging;
@@ -1306,16 +1462,21 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         return CGRectMake(0.0, 0.0, screenW, h);
     }
     if (activity == DPActivityNone) {
+        // 锁屏时刘海变长一点（有锁/开锁动画期间），解锁动画结束后恢复原长
+        CGFloat lockBump = (self.deviceLocked || self.lockAnimOpen) ? 26.0 : 0.0;
         if (self.prefIdleStyle == DPIdleStyleNone) {
-            CGFloat w = self.prefIdleWidth;
+            CGFloat w = self.prefIdleWidth + lockBump;
+            if (w > screenW - 24.0) w = screenW - 24.0;
             return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, self.prefIdleHeight);
         }
         if ([self isNotchStyle]) {
-            CGFloat w = self.prefIdleWidth;
+            CGFloat w = self.prefIdleWidth + lockBump;
+            if (w > screenW - 24.0) w = screenW - 24.0;
             CGFloat h = self.prefIdleHeight;
             return CGRectMake((screenW - w) / 2.0, 0.0, w, h);
         }
-        CGFloat w = self.prefIdleWidth;
+        CGFloat w = self.prefIdleWidth + lockBump;
+        if (w > screenW - 24.0) w = screenW - 24.0;
         CGFloat h = self.prefIdleHeight;
         return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, h);
     }
@@ -1375,6 +1536,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         case DPActivityRinger:
             base = [NSString stringWithFormat:@"%@-ringer-%d", m, (int)self.ringerMuted];
             break;
+        case DPActivityNotice:
+            base = [NSString stringWithFormat:@"%@-notice-%d-%@", m, (int)self.noticeGlyph, self.noticeText ?: @""];
+            break;
     }
     // base (activity + content hash) comes first, separated by \x1f from the layout/state prefix,
     // so renderAnimated: can tell "same music capsule, only content changed" and update in place.
@@ -1419,6 +1583,7 @@ static NSString *dpSigPrefix(NSString *sig) {
         if (self.expandedActivity == DPActivityRecording && (!self.prefRecording || !self.screenRecording)) invalid = YES;
         if (self.expandedActivity == DPActivityFlashlight && (!self.prefFlashlight || !self.torchOn)) invalid = YES;
         if (self.expandedActivity == DPActivityRinger && (!self.prefRinger || self.ringerUntil <= [NSDate timeIntervalSinceReferenceDate])) invalid = YES;
+        if (self.expandedActivity == DPActivityNotice) invalid = YES;
         if (invalid) {
             self.expanded = NO;
             self.expandedActivity = DPActivityNone;
@@ -1576,6 +1741,7 @@ static NSString *dpSigPrefix(NSString *sig) {
             case DPActivityRecording: [self buildCompactRecordingWidth:w height:h]; break;
             case DPActivityFlashlight: [self buildCompactFlashlightWidth:w height:h]; break;
             case DPActivityRinger: [self buildCompactRingerWidth:w height:h muted:self.ringerMuted]; break;
+            case DPActivityNotice: [self buildCompactNoticeWidth:w height:h]; break;
         }
         return;
     }
@@ -1589,6 +1755,7 @@ static NSString *dpSigPrefix(NSString *sig) {
         case DPActivityRecording: [self buildExpandedRecordingWidth:w height:h]; break;
         case DPActivityFlashlight: [self buildExpandedFlashlightWidth:w height:h]; break;
         case DPActivityRinger: [self buildExpandedRingerWidth:w height:h muted:self.ringerMuted]; break;
+        case DPActivityNotice: [self buildCompactNoticeWidth:w height:h]; break;
         case DPActivityNone:
         default: [self buildExpandedHubWidth:w height:h]; break;
     }
@@ -1615,18 +1782,83 @@ static NSString *dpSigPrefix(NSString *sig) {
 
 // ---------------------------------------------------------------- compact builders
 - (void)buildCompactEmptyWidth:(CGFloat)w height:(CGFloat)h {
-    // pure black idle shape — no camera / speaker decorations; only a padlock on the lock screen
-    if (self.deviceLocked || self.lockAnimOpen) {
-        // padlock sits on the LEFT side of the notch, fully visible (shackle + body)
-        CGFloat lh = MIN(20.0, h - 8.0);
-        if (lh < 12.0) lh = 12.0;
-        CGFloat ls = round(lh * 0.8);
-        DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake(20.0, round((h - lh) / 2.0), ls, lh)];
-        lock.backgroundColor = [UIColor clearColor];
-        lock.glyph = self.deviceLocked ? DPGlyphLockClosed : DPGlyphLockOpen;
-        lock.tint = [UIColor colorWithWhite:0.96 alpha:1.0];
-        [self.island addSubview:lock];
+    // 待机纯黑刘海（无摄像头/听筒装饰）；锁屏时左侧出现小锁（带弹出动画），
+    // 解锁时播放开锁动画，动画结束后小锁消失、刘海缩短回原样
+    if (!(self.deviceLocked || self.lockAnimOpen)) return;
+    CGFloat lh = MIN(20.0, h - 8.0);
+    if (lh < 12.0) lh = 12.0;
+    CGFloat ls = round(lh * 0.8);
+    DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake(20.0, round((h - lh) / 2.0), ls, lh)];
+    lock.backgroundColor = [UIColor clearColor];
+    BOOL unlocking = (!self.deviceLocked && self.lockAnimOpen);
+    lock.glyph = self.deviceLocked ? DPGlyphLockClosed : DPGlyphLockOpen;
+    lock.tint = [UIColor colorWithWhite:0.96 alpha:1.0];
+    [self.island addSubview:lock];
+
+    if (unlocking) {
+        // 解锁：锁梁打开 + 向上轻跳 + 放大再落回 + 轻微旋转，停留片刻后消失
+        CAKeyframeAnimation *sc = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+        sc.values = @[@0.88, @1.28, @0.94, @1.06, @1.0];
+        sc.keyTimes = @[@0.0, @0.34, @0.62, @0.84, @1.0];
+        sc.duration = 0.80;
+        sc.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [lock.layer addAnimation:sc forKey:@"dpLockUnlock"];
+        CAKeyframeAnimation *ty = [CAKeyframeAnimation animationWithKeyPath:@"transform.translation.y"];
+        ty.values = @[@0.0, @-5.0, @0.0, @-1.5, @0.0];
+        ty.keyTimes = sc.keyTimes;
+        ty.duration = 0.80;
+        [lock.layer addAnimation:ty forKey:@"dpLockHop"];
+        CABasicAnimation *rot = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        rot.fromValue = @0.0;
+        rot.toValue = @(-0.34);
+        rot.duration = 0.36;
+        rot.autoreverses = YES;
+        rot.repeatCount = 1;
+        [lock.layer addAnimation:rot forKey:@"dpLockRot"];
+    } else {
+        // 上锁：小锁从上方落下 + 弹性放大出现 + 淡入
+        lock.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, -8.0), 0.2, 0.2);
+        lock.alpha = 0.0;
+        [UIView animateWithDuration:0.52 delay:0.04 usingSpringWithDamping:0.56 initialSpringVelocity:0.9 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            lock.transform = CGAffineTransformIdentity;
+            lock.alpha = 1.0;
+        } completion:nil];
     }
+}
+
+// 临时提示胶囊（低电量模式开/关、电量低于 20% 等）
+- (void)buildCompactNoticeWidth:(CGFloat)w height:(CGFloat)h {
+    UIColor *tint = self.noticeColor ?: dpOrange();
+    CGFloat gs = 18.0;
+    DPGlyphView *g = [[DPGlyphView alloc] initWithFrame:CGRectMake(14.0, (h - gs) / 2.0, gs, gs)];
+    g.glyph = self.noticeGlyph;
+    g.tint = tint;
+    g.backgroundColor = [UIColor clearColor];
+    [self.island addSubview:g];
+    UILabel *t = dpLabel([UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+    t.frame = CGRectMake(38.0, 0, w - 38.0 - 12.0, h);
+    t.center = CGPointMake(t.center.x, h / 2.0);
+    t.text = self.noticeText ?: @"";
+    [self.island addSubview:t];
+}
+
+- (void)showNoticeText:(NSString *)text glyph:(DPGlyph)glyph color:(UIColor *)color duration:(NSTimeInterval)duration {
+    if (text.length == 0) return;
+    void (^work)(void) = ^{
+        if (!self.prefEnabled) return;
+        self.noticeText = text;
+        self.noticeGlyph = glyph;
+        self.noticeColor = color;
+        self.noticeUntil = [NSDate timeIntervalSinceReferenceDate] + MAX(1.0, duration);
+        self.activityHidden = NO;
+        if (self.expanded && self.expandedActivity == DPActivityNotice) {
+            self.expanded = NO;
+            self.expandedActivity = DPActivityNone;
+        }
+        self.needsRender = YES;
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 - (void)buildCompactMusicWidth:(CGFloat)w height:(CGFloat)h {
@@ -1831,6 +2063,17 @@ static NSString *dpSigPrefix(NSString *sig) {
     NSString *bid = self.musicBundleID;
     if (bid.length == 0) return;
     self.expandTime = [NSDate timeIntervalSinceReferenceDate];
+    [self openAppWithBundleID:bid];
+    // 跳转后收起面板，避免展开抽屉遮挡目标 App 顶部
+    self.expanded = NO;
+    self.expandedActivity = DPActivityNone;
+    self.needsRender = YES;
+    [self renderAnimated:YES];
+}
+
+// 通过 LSApplicationWorkspace 打开任意 App（失败回退 SBApplication launch）
+- (void)openAppWithBundleID:(NSString *)bid {
+    if (bid.length == 0) return;
     BOOL opened = NO;
     @try {
         Class ws = NSClassFromString(@"LSApplicationWorkspace");
@@ -1868,11 +2111,6 @@ static NSString *dpSigPrefix(NSString *sig) {
         } @catch (NSException *exception) {
         }
     }
-    // 跳转后收起面板，避免展开抽屉遮挡目标 App 顶部
-    self.expanded = NO;
-    self.expandedActivity = DPActivityNone;
-    self.needsRender = YES;
-    [self renderAnimated:YES];
 }
 
 - (void)buildExpandedTimerWidth:(CGFloat)w height:(CGFloat)h {
@@ -2253,14 +2491,21 @@ static NSString *dpSigPrefix(NSString *sig) {
     }
 }
 
-// 轻点：有活动 → 直接展开（录屏时 → 停止录制）；空闲 → 稍微变大弹一下；已展开 → 收起
+// 轻点：有活动 → 直接展开（录屏时也展开，在面板里点「停止录制」结束）；空闲 → 稍微变大弹一下；已展开 → 收起
 - (void)onIslandTap:(UITapGestureRecognizer *)recognizer {
     if (!self.prefEnabled) return;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (self.expanded) {
+        DPActivity exAct = self.expandedActivity;
+        NSString *section = self.lastBulletinSection;
         self.expanded = NO;
         self.expandedActivity = DPActivityNone;
         self.expandTime = now;
+        if (exAct == DPActivityNotification && section.length > 0) {
+            // 点已展开的通知卡片 → 打开对应 App 并清掉通知
+            [self clearPeek];
+            [self openAppWithBundleID:section];
+        }
         [self renderAnimated:YES];
         return;
     }
@@ -2276,11 +2521,8 @@ static NSString *dpSigPrefix(NSString *sig) {
         [self playIdleBounce];
         return;
     }
-    if (cur == DPActivityRecording) {
-        [self stopScreenRecording];
-        return;
-    }
-    if (cur == DPActivityRinger) return;
+    if (cur == DPActivityRinger || cur == DPActivityNotice) return;
+    // 录屏：轻点胶囊不再直接停止，而是展开面板，在面板里点「停止录制」结束
     self.expanded = YES;
     self.expandedActivity = cur;
     self.expandTime = now;
@@ -2300,7 +2542,7 @@ static NSString *dpSigPrefix(NSString *sig) {
     if (!self.prefEnabled) return;
     if (self.expanded) return;
     DPActivity prim = [self currentActivity];
-    if (prim == DPActivityNone || prim == DPActivityRinger || prim == DPActivityNotification) {
+    if (prim == DPActivityNone || prim == DPActivityRinger || prim == DPActivityNotification || prim == DPActivityNotice) {
         if (prim == DPActivityNone) [self playIdleBounce];
         return;
     }
@@ -3166,6 +3408,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
 }
 
 // ---------------------------------------------------------------- screen recording (ReplayKit)
+
 - (id)replayRecorder {
     static id rec = nil;
     static BOOL tried = NO;
@@ -3180,11 +3423,55 @@ static NSArray *dpParseLRC(NSString *lrc) {
         SEL s = sel_registerName("sharedRecorder");
         if (c && [c respondsToSelector:s]) {
             rec = ((id (*)(id, SEL))objc_msgSend)((id)c, s);
+            if (rec) dpInstallRecorderHooks(rec);
         }
     } @catch (NSException *exception) {
         rec = nil;
     }
     return rec;
+}
+
+// 系统开始录屏（先出现 3-2-1 倒计时）：岛上同步开始倒计时，与系统倒计时对齐
+- (void)handleRecordingRequested {
+    if (!self.started) return;
+    void (^work)(void) = ^{
+        if (!self.prefEnabled || !self.prefRecording) return;
+        if (self.screenRecording) return;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now < self.recSuppressUntil) return;
+        self.recPending = YES;
+        self.screenRecording = YES;
+        self.recStartTime = now + 3.0;
+        self.recCountdownUntil = now + 3.0;
+        self.activityHidden = NO;
+        if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
+            self.expanded = NO;
+            self.expandedActivity = DPActivityNone;
+        }
+        self.needsRender = YES;
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)handleRecordingStopped {
+    if (!self.started) return;
+    void (^work)(void) = ^{
+        BOOL had = self.screenRecording || self.recPending;
+        self.recPending = NO;
+        self.screenRecording = NO;
+        self.recSuppressUntil = [NSDate timeIntervalSinceReferenceDate] + 3.0;
+        if (self.expanded && self.expandedActivity == DPActivityRecording) {
+            self.expanded = NO;
+            self.expandedActivity = DPActivityNone;
+        }
+        if (had) {
+            self.needsRender = YES;
+            [self renderAnimated:YES];
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 - (BOOL)recordingIndicatorWindowVisible {
@@ -3201,35 +3488,62 @@ static NSArray *dpParseLRC(NSString *lrc) {
 }
 
 - (void)pollScreenRecording {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (!self.prefRecording) {
         if (self.screenRecording) {
+            self.recPending = NO;
             self.screenRecording = NO;
             self.needsRender = YES;
         }
         return;
     }
     id rec = [self replayRecorder];
-    if (!rec) return;
     BOOL recSays = NO;
-    @try {
-        SEL s1 = sel_registerName("isRecording");
-        if ([rec respondsToSelector:s1]) recSays = ((BOOL (*)(id, SEL))objc_msgSend)(rec, s1);
-    } @catch (NSException *exception) {
-        recSays = NO;
-    }
-    // isRecording is the accurate flag; systemRecording was always true in SpringBoard (caused the stuck pill)
-    BOOL on = recSays && ([NSDate timeIntervalSinceReferenceDate] >= self.recSuppressUntil);
-    if (on && !self.screenRecording) {
-        self.screenRecording = YES;
-        self.recStartTime = [NSDate timeIntervalSinceReferenceDate];
-        self.recCountdownUntil = self.recStartTime + 3.0;
-        self.activityHidden = NO;
-        if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
-            self.expanded = NO;
-            self.expandedActivity = DPActivityNone;
+    if (rec) {
+        @try {
+            SEL s1 = sel_registerName("isRecording");
+            if ([rec respondsToSelector:s1]) recSays = ((BOOL (*)(id, SEL))objc_msgSend)(rec, s1);
+        } @catch (NSException *exception) {
+            recSays = NO;
         }
-        self.needsRender = YES;
-    } else if (!on && self.screenRecording) {
+    }
+    BOOL winSays = [self recordingIndicatorWindowVisible];
+    BOOL realOn = (recSays || winSays) && (now >= self.recSuppressUntil);
+
+    // 倒计时阶段（已收到 start hook，系统正在 3-2-1）：以岛上倒计时为准，等 isRecording 真变 YES 时对齐到 00:00
+    if (self.recPending && self.screenRecording && now < self.recCountdownUntil - 0.05) {
+        if (recSays && now >= self.recSuppressUntil) {
+            self.recPending = NO;
+            self.recStartTime = now;
+            self.recCountdownUntil = now;
+            self.needsRender = YES;
+        }
+        return;
+    }
+
+    if (realOn) {
+        if (!self.screenRecording) {
+            // 没收到 start hook（其它入口开始录制）：直接从 00:00 计时，不再补一个落后的倒计时
+            self.recPending = NO;
+            self.screenRecording = YES;
+            self.recStartTime = now;
+            self.recCountdownUntil = now;
+            self.activityHidden = NO;
+            if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
+                self.expanded = NO;
+                self.expandedActivity = DPActivityNone;
+            }
+            self.needsRender = YES;
+        } else if (self.recPending) {
+            // 倒计时刚结束、真正开始录制：计时起点对齐此刻
+            self.recPending = NO;
+            self.recStartTime = now;
+            self.recCountdownUntil = now;
+            self.needsRender = YES;
+        }
+    } else if (self.screenRecording) {
+        if (self.recPending && now < self.recCountdownUntil + 2.5) return; // 系统倒计时中，继续等待
+        self.recPending = NO;
         self.screenRecording = NO;
         if (self.expanded && self.expandedActivity == DPActivityRecording) {
             self.expanded = NO;
@@ -3246,18 +3560,22 @@ static NSArray *dpParseLRC(NSString *lrc) {
         @try {
             SEL s1 = sel_registerName("stopSystemRecording:");
             SEL s2 = sel_registerName("stopRecordingWithHandler:");
+            SEL s3 = sel_registerName("stopRecordingAndSaveToCameraRoll:");
             void (^done)(id) = ^(id arg) {
             };
             if ([rec respondsToSelector:s1]) {
                 ((void (*)(id, SEL, id))objc_msgSend)(rec, s1, done);
             } else if ([rec respondsToSelector:s2]) {
                 ((void (*)(id, SEL, id))objc_msgSend)(rec, s2, done);
+            } else if ([rec respondsToSelector:s3]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(rec, s3, done);
             }
         } @catch (NSException *exception) {
         }
     }
     // optimistic UI; poll will re-sync within a second, but suppress stale "still recording" for a short while
     self.recSuppressUntil = [NSDate timeIntervalSinceReferenceDate] + 4.0;
+    self.recPending = NO;
     self.screenRecording = NO;
     if (self.expanded && self.expandedActivity == DPActivityRecording) {
         self.expanded = NO;
@@ -3285,6 +3603,10 @@ static NSArray *dpParseLRC(NSString *lrc) {
     unsigned long long lv = 1;
     @try {
         Class c = NSClassFromString(@"SBUIFlashlightController");
+        if (!c) {
+            dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY);
+            c = NSClassFromString(@"SBUIFlashlightController");
+        }
         SEL sh = sel_registerName("sharedInstance");
         if (c && [c respondsToSelector:sh]) {
             id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
@@ -3293,19 +3615,107 @@ static NSArray *dpParseLRC(NSString *lrc) {
         }
     } @catch (NSException *exception) {
     }
-    return lv;
+    return lv == 0 ? 1 : lv;
 }
 
+// iOS 12 的 SBUIFlashlightController 没有 isOn：level == 0 表示关闭，1/2/3 表示低/中/高
 - (CGFloat)fractionForTorchLevel:(unsigned long long)level {
-    unsigned long long l = level > 2 ? 2 : level;
-    return ((CGFloat)l + 1.0) / 3.0;
+    if (level == 0) return 1.0;
+    return dpClamp((CGFloat)level / 3.0, 0.34, 1.0);
 }
 
 - (unsigned long long)torchLevelForFraction:(CGFloat)fraction {
-    int l = (int)floor(MAX(0.0, MIN(1.0, fraction)) * 3.0);
-    if (l < 0) l = 0;
-    if (l > 2) l = 2;
+    int l = (int)ceil(MAX(0.0, MIN(1.0, fraction)) * 3.0);
+    if (l < 1) l = 1;
+    if (l > 3) l = 3;
     return (unsigned long long)l;
+}
+
+// 综合读取手电筒状态：1) SBUIFlashlightController(level + 私有 flashlight 的 AVFlashlight.flashlightLevel)
+// 2) 独立 AVFlashlight 3) AVCaptureDevice 兜底。任一来源可用即返回 YES。
+- (BOOL)readFlashlightOn:(BOOL *)outOn fraction:(CGFloat *)outFrac {
+    BOOL on = NO;
+    CGFloat frac = 0.0;
+    BOOL have = NO;
+
+    @try {
+        Class c = NSClassFromString(@"SBUIFlashlightController");
+        if (!c) {
+            dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY);
+            c = NSClassFromString(@"SBUIFlashlightController");
+        }
+        SEL sh = sel_registerName("sharedInstance");
+        if (c && [c respondsToSelector:sh]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
+            if (inst) {
+                have = YES;
+                SEL lvSel = sel_registerName("level");
+                if ([inst respondsToSelector:lvSel]) {
+                    unsigned long long lv = ((unsigned long long (*)(id, SEL))objc_msgSend)(inst, lvSel);
+                    if (lv > 0) {
+                        on = YES;
+                        frac = [self fractionForTorchLevel:lv];
+                    }
+                }
+                // 真实亮度（AVFlashlight.flashlightLevel，0..1 连续值）
+                id af = nil;
+                @try { af = [inst valueForKey:@"flashlight"]; } @catch (NSException *e) { af = nil; }
+                if (af) {
+                    SEL flSel = sel_registerName("flashlightLevel");
+                    if ([af respondsToSelector:flSel]) {
+                        float fl = ((float (*)(id, SEL))objc_msgSend)(af, flSel);
+                        if (fl > 0.01f) {
+                            on = YES;
+                            frac = dpClamp((CGFloat)fl, 0.05, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+        have = NO;
+    }
+
+    // 独立 AVFlashlight 兜底（如果 SB 控制器不可用）
+    if (!have) {
+        @try {
+            static id avFlash = nil;
+            static BOOL triedAV = NO;
+            if (!triedAV) {
+                triedAV = YES;
+                Class fc = NSClassFromString(@"AVFlashlight");
+                if (fc) avFlash = ((id (*)(id, SEL))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)((id)fc, sel_registerName("alloc")), sel_registerName("init"));
+            }
+            SEL flSel = sel_registerName("flashlightLevel");
+            if (avFlash && [avFlash respondsToSelector:flSel]) {
+                float fl = ((float (*)(id, SEL))objc_msgSend)(avFlash, flSel);
+                have = YES;
+                if (fl > 0.01f) {
+                    on = YES;
+                    frac = dpClamp((CGFloat)fl, 0.05, 1.0);
+                }
+            }
+        } @catch (NSException *exception) {
+        }
+    }
+
+    // AVCaptureDevice 兜底 / 补充
+    if (!on) {
+        @try {
+            AVCaptureDevice *dev = [self torchDevice];
+            if (dev && [dev hasTorch] && dev.torchActive) {
+                on = YES;
+                have = YES;
+                float tl = dev.torchLevel;
+                if (tl > 0.0f) frac = dpClamp((CGFloat)tl, 0.05, 1.0);
+            }
+        } @catch (NSException *exception) {
+        }
+    }
+
+    if (outOn) *outOn = on;
+    if (outFrac) *outFrac = frac;
+    return have;
 }
 
 - (void)handleTorchPowerChanged:(BOOL)on {
@@ -3352,6 +3762,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
 - (void)handleTorchLevelChanged:(unsigned long long)level {
     void (^work)(void) = ^{
         if (!self.torchOn) return;
+        if (level == 0) return; // 0 视为关闭，交给 _turnPowerOff / 轮询处理
         self.torchLevel = [self fractionForTorchLevel:level];
         if (self.torchDragging) return;
         if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
@@ -3417,12 +3828,54 @@ static NSArray *dpParseLRC(NSString *lrc) {
     }
 }
 
+// 调亮度：优先用 iOS 12 SBUIFlashlightController 的私有 _setFlashlightLevel:(float)（连续无级，直接驱动 AVFlashlight），
+// 其次 AVFlashlight 的 setFlashlightLevel:error: / setFlashlightLevel:，再退到离散 setLevel: 与 AVCaptureDevice
 - (void)applyTorchLevel:(CGFloat)level {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - self.lastTorchApply < 0.06) return;
     self.lastTorchApply = now;
     level = MAX(0.05, MIN(1.0, level));
-    BOOL ok = [self applyTorchViaCapture:level];
+    BOOL ok = NO;
+    @try {
+        Class c = NSClassFromString(@"SBUIFlashlightController");
+        if (!c) {
+            dlopen("/System/Library/PrivateFrameworks/SpringBoardUI.framework/SpringBoardUI", RTLD_LAZY);
+            c = NSClassFromString(@"SBUIFlashlightController");
+        }
+        SEL sh = sel_registerName("sharedInstance");
+        id inst = (c && [c respondsToSelector:sh]) ? ((id (*)(id, SEL))objc_msgSend)((id)c, sh) : nil;
+        if (inst) {
+            SEL sf = sel_registerName("_setFlashlightLevel:");
+            if ([inst respondsToSelector:sf]) {
+                ((void (*)(id, SEL, float))objc_msgSend)(inst, sf, (float)level);
+                ok = YES;
+            }
+            if (!ok) {
+                id af = nil;
+                @try { af = [inst valueForKey:@"flashlight"]; } @catch (NSException *e) { af = nil; }
+                SEL a1 = sel_registerName("setFlashlightLevel:error:");
+                SEL a2 = sel_registerName("setFlashlightLevel:");
+                if (af && [af respondsToSelector:a1]) {
+                    ((BOOL (*)(id, SEL, float, id *))objc_msgSend)(af, a1, (float)level, NULL);
+                    ok = YES;
+                } else if (af && [af respondsToSelector:a2]) {
+                    ((BOOL (*)(id, SEL, float))objc_msgSend)(af, a2, (float)level);
+                    ok = YES;
+                }
+            }
+            if (!ok) {
+                SEL sl = sel_registerName("setLevel:");
+                if ([inst respondsToSelector:sl]) {
+                    unsigned long long l = [self torchLevelForFraction:level];
+                    ((void (*)(id, SEL, unsigned long long))objc_msgSend)(inst, sl, l);
+                    ok = YES;
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+        ok = NO;
+    }
+    if (!ok) ok = [self applyTorchViaCapture:level];
     if (!ok) [self applyTorchViaSystemLevel:level];
     self.torchLevel = level;
     [self updateTorchBar];
@@ -3431,49 +3884,15 @@ static NSArray *dpParseLRC(NSString *lrc) {
 // 轮询手电筒状态：不依赖 hook 是否命中，锁屏按钮 / 控制中心 / 任何入口打开都能检测到
 - (void)pollTorchState {
     if (!self.prefEnabled) return;
-    BOOL on = NO, have = NO;
-    CGFloat frac = self.torchLevel;
-    @try {
-        Class c = NSClassFromString(@"SBUIFlashlightController");
-        SEL sh = sel_registerName("sharedInstance");
-        if (c && [c respondsToSelector:sh]) {
-            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
-            SEL sOn = sel_registerName("isOn");
-            SEL sLv = sel_registerName("level");
-            if (inst && [inst respondsToSelector:sOn]) {
-                on = ((BOOL (*)(id, SEL))objc_msgSend)(inst, sOn);
-                have = YES;
-                if (on && [inst respondsToSelector:sLv]) {
-                    unsigned long long l = ((unsigned long long (*)(id, SEL))objc_msgSend)(inst, sLv);
-                    frac = [self fractionForTorchLevel:l];
-                }
-            }
-        }
-    } @catch (NSException *exception) {
-    }
-    @try {
-        AVCaptureDevice *dev = [self torchDevice];
-        if (dev && [dev hasTorch]) {
-            BOOL active = dev.torchActive;
-            if (active) {
-                on = YES;
-                have = YES;
-                float tl = dev.torchLevel;
-                if (tl > 0.0f) frac = MAX(0.05, MIN(1.0, (CGFloat)tl));
-            } else if (!have) {
-                on = NO;
-                have = YES;
-            }
-        }
-    } @catch (NSException *exception) {
-    }
-    if (!have) return;
+    BOOL on = NO;
+    CGFloat frac = 0.0;
+    if (![self readFlashlightOn:&on fraction:&frac]) return;
     if (on != self.torchOn) {
-        if (on) self.torchLevel = MAX(0.05, MIN(1.0, frac));
+        if (on) self.torchLevel = MAX(0.05, MIN(1.0, frac > 0.0 ? frac : 1.0));
         [self handleTorchPowerChanged:on];
         return;
     }
-    if (on && !self.torchDragging && fabs(frac - self.torchLevel) > 0.06) {
+    if (on && !self.torchDragging && frac > 0.0 && fabs(frac - self.torchLevel) > 0.06) {
         self.torchLevel = MAX(0.05, MIN(1.0, frac));
         if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
             [self updateTorchBar];
@@ -4016,6 +4435,37 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(batteryChanged) name:UIDeviceBatteryStateDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(batteryChanged) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
+    // 低电量模式开启 / 关闭提示
+    self.lowPowerModeOn = [NSProcessInfo processInfo].lowPowerModeEnabled;
+    @try {
+        [nc addObserver:self selector:@selector(handleLowPowerModeIfChanged) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
+    } @catch (NSException *exception) {
+    }
+}
+
+- (void)handleLowPowerModeIfChanged {
+    if (!self.started) return;
+    void (^work)(void) = ^{
+        BOOL now = [NSProcessInfo processInfo].lowPowerModeEnabled;
+        if (now == self.lowPowerModeOn) return;
+        self.lowPowerModeOn = now;
+        if (!self.prefEnabled) return;
+        UIColor *yellow = [UIColor colorWithRed:1.0 green:0.84 blue:0.04 alpha:1.0];
+        UIColor *green = [UIColor colorWithRed:0.20 green:0.86 blue:0.44 alpha:1.0];
+        [self showNoticeText:(now ? @"低电量模式已开启" : @"低电量模式已关闭")
+                       glyph:DPGlyphBolt
+                       color:(now ? yellow : green)
+                    duration:2.6];
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_async(dispatch_get_main_queue(), work);
+}
+
+- (void)pollLowPowerMode {
+    // NSProcessInfoPowerStateDidChangeNotification 的兜底轮询（极廉价）
+    if (!self.started) return;
+    BOOL now = [NSProcessInfo processInfo].lowPowerModeEnabled;
+    if (now != self.lowPowerModeOn) [self handleLowPowerModeIfChanged];
 }
 
 - (void)readBatteryState {
@@ -4028,6 +4478,7 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 - (void)batteryChanged {
     BOOL wasCharging = self.charging;
     BOOL wasInit = self.batteryStateInitialized;
+    float oldLevel = self.batteryLevel;
     [self readBatteryState];
     UIDeviceBatteryState st = [UIDevice currentDevice].batteryState;
     if (st != UIDeviceBatteryStateUnknown) self.batteryStateInitialized = YES;
@@ -4037,6 +4488,16 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
         self.activityHidden = NO;
     } else if (wasCharging != self.charging) {
         self.activityHidden = NO;
+    }
+    // 电量跌破 / 回升超过 20% 时给一个短暂提示（与常驻低电量胶囊区分，进入和退出都有提示）
+    BOOL wasLow = wasInit && !wasCharging && oldLevel >= 0.0f && oldLevel <= 0.205f;
+    BOOL isLow = !self.charging && self.batteryLevel >= 0.0f && self.batteryLevel <= 0.205f;
+    if (wasInit && self.prefEnabled && self.prefBattery && wasLow != isLow) {
+        if (isLow) {
+            [self showNoticeText:@"电量低于 20%，请及时充电" glyph:DPGlyphBolt color:dpRed() duration:3.0];
+        } else if (!self.charging) {
+            [self showNoticeText:@"电量已恢复正常" glyph:DPGlyphBolt color:dpGreen() duration:2.2];
+        }
     }
     if (!self.charging) {
         self.chargingPeekUntil = 0.0;
@@ -4049,15 +4510,18 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 }
 
 // ---------------------------------------------------------------- notifications
-- (void)handleBulletinTitle:(NSString *)title message:(NSString *)message sectionID:(NSString *)sectionID {
-    if (!self.started) return;
+// 返回 YES 表示这条通知由灵动半岛接管显示（刘海下方悬浮卡片，Tweak 会跳过系统横幅，避免顶部重复遮挡）
+- (BOOL)handleBulletinTitle:(NSString *)title message:(NSString *)message sectionID:(NSString *)sectionID {
+    if (!self.started) return NO;
+    if (!self.prefEnabled || !self.prefNotif) return NO;
+    // 按应用开启通知上岛：关闭「允许所有应用」后，只有勾选过的 App 通知才会上岛
+    if (!self.prefNotifAllApps) {
+        if (sectionID.length == 0) return NO;
+        if (![self.prefNotifApps containsObject:sectionID]) return NO;
+    }
+    self.lastBulletinSection = sectionID ?: @"";
     void (^work)(void) = ^{
         if (!self.prefEnabled || !self.prefNotif) return;
-        // 按应用开启通知上岛：关闭「允许所有应用」后，只有勾选过的 App 通知才会上岛
-        if (!self.prefNotifAllApps) {
-            if (sectionID.length == 0) return;
-            if (![self.prefNotifApps containsObject:sectionID]) return;
-        }
         NSString *t = title.length ? title : [self appNameForBundleID:sectionID];
         if (t.length == 0) t = @"新通知";
         self.peek = @{ @"title": t, @"message": message ?: @"", @"section": sectionID ?: @"" };
@@ -4073,6 +4537,39 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     };
     if ([NSThread isMainThread]) work();
     else dispatch_async(dispatch_get_main_queue(), work);
+    return YES;
+}
+
+// 未由岛上接管的系统横幅：把横幅窗口/视图整体下移到刘海下方（运行时探测，找不到则什么都不做）
+- (void)repositionSystemBanners {
+    if (!self.prefEnabled) return;
+    CGFloat offset = self.prefIdleHeight + 6.0;
+    @try {
+        NSArray *wins = [UIApplication sharedApplication].windows;
+        for (UIWindow *w in wins) {
+            if (!w || w == self.window || w.hidden || w.alpha < 0.01) continue;
+            NSString *cn = NSStringFromClass([w class]) ?: @"";
+            UIViewController *rvc = w.rootViewController;
+            NSString *rcn = rvc ? (NSStringFromClass([rvc class]) ?: @"") : @"";
+            BOOL bannerWin = ([cn rangeOfString:@"Banner" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
+                             ([rcn rangeOfString:@"Banner" options:NSCaseInsensitiveSearch].location != NSNotFound);
+            if (!bannerWin) {
+                // 也检查窗口内是否有 Banner 视图，有则移动它的根视图
+                BOOL hasBannerView = NO;
+                for (UIView *v in w.subviews) {
+                    NSString *vn = NSStringFromClass([v class]) ?: @"";
+                    if ([vn rangeOfString:@"Banner" options:NSCaseInsensitiveSearch].location != NSNotFound) { hasBannerView = YES; break; }
+                }
+                if (!hasBannerView) continue;
+            }
+            UIView *target = rvc.view ?: w;
+            if (!target || target.hidden) continue;
+            if (fabs(target.transform.ty - offset) > 0.5) {
+                target.transform = CGAffineTransformMakeTranslation(0.0, offset);
+            }
+        }
+    } @catch (NSException *exception) {
+    }
 }
 
 - (void)clearPeek {
@@ -4125,13 +4622,19 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
 // ---------------------------------------------------------------- ticker
 - (void)onTick {
     self.tickCount++;
-    if (self.started && (self.tickCount % 2) == 0) {
-        // 每 0.6s 轮询一次（手电筒 / Siri / 录屏 / 静音）：hook 负责即时响应，
-        // 降低轮询频率以减少播放音乐时的主线程/系统 IPC 开销
+    if (self.started) {
+        // 手电筒与录屏每个 tick（0.3s）检测一次：需要尽快响应并同步倒计时
         [self pollTorchState];
-        [self pollSiriState];
         [self pollScreenRecording];
+    }
+    if (self.started && (self.tickCount % 2) == 0) {
+        // Siri / 静音 / 低电量模式每 0.6s 一次（hook / 系统通知负责即时响应）
+        [self pollSiriState];
         [self pollTorchAndRinger];
+        [self pollLowPowerMode];
+    }
+    if (self.started && (self.tickCount % 4) == 0) {
+        [self repositionSystemBanners];
     }
     if (self.started && (self.tickCount % 20) == 0) {
         // 偏好文件兜底轮询降到 6s（Darwin 通知仍是即时生效的主通道）
@@ -4149,6 +4652,13 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
         }
         if (self.lockAnimOpen && tickNow >= self.lockAnimUntil) {
             self.lockAnimOpen = NO;
+            self.needsRender = YES;
+        }
+        if (self.noticeText.length > 0 && tickNow >= self.noticeUntil) {
+            // 提示胶囊到期：清除并回到之前的活动/待机
+            self.noticeText = nil;
+            self.noticeColor = nil;
+            self.noticeUntil = 0.0;
             self.needsRender = YES;
         }
         if (self.volumeShown && tickNow >= self.volumeHideDate) {
@@ -4228,4 +4738,870 @@ static UIColor *dpLighten(UIColor *c, CGFloat amount) {
     }
 }
 
+// ---------------------------------------------------------------- v1.9: App Library control + delete prompt
+- (void)setupAppLibrary {
+    if (self.appLibraryBuilt || !self.stage) return;
+    CGSize sz = self.stage.bounds.size;
+    // 右边缘 28pt 热区：从右向左滑打开 App 资源库（避开顶部控制中心区域）
+    UIView *hz = [[UIView alloc] initWithFrame:CGRectMake(sz.width - 28.0, 70.0, 28.0, MAX(80.0, sz.height - 180.0))];
+    hz.backgroundColor = [UIColor clearColor];
+    hz.userInteractionEnabled = YES;
+    hz.hidden = !self.prefAppLibrary;
+    UIScreenEdgePanGestureRecognizer *ep = [[UIScreenEdgePanGestureRecognizer alloc] initWithTarget:self action:@selector(onAppLibEdgePan:)];
+    ep.edges = UIRectEdgeRight;
+    [hz addGestureRecognizer:ep];
+    [self.stage insertSubview:hz atIndex:0];
+    self.appLibHotZone = hz;
+
+    __weak DIIsland *ws = self;
+    DPAppLibraryView *lib = [[DPAppLibraryView alloc] initWithFrame:self.stage.bounds iconProvider:^UIImage *(NSString *bid) {
+        DIIsland *ss = ws;
+        return ss ? [ss appIconForBundleID:bid] : nil;
+    } onLaunch:^(NSString *bid) {
+        DIIsland *ss = ws;
+        [ss openAppWithBundleID:bid];
+    }];
+    lib.hidden = YES;
+    [self.stage addSubview:lib];
+    self.appLibrary = lib;
+    self.appLibraryBuilt = YES;
+}
+
+- (void)onAppLibEdgePan:(UIScreenEdgePanGestureRecognizer *)recognizer {
+    if (!self.prefEnabled || !self.prefAppLibrary) return;
+    if (recognizer.state == UIGestureRecognizerStateEnded) {
+        CGPoint tr = [recognizer translationInView:self.stage];
+        if (tr.x < -30.0) [self showAppLibrary];
+    }
+}
+
+- (void)showAppLibrary {
+    if (!self.prefEnabled || !self.prefAppLibrary || !self.appLibrary) return;
+    self.appLibrary.frame = self.stage.bounds;
+    [self.appLibrary showAnimated];
+}
+
+- (void)hideAppLibraryAnimated {
+    if (self.appLibrary) [self.appLibrary dismissAnimated];
+}
+
+- (void)relayoutAppLibrary {
+    if (!self.appLibrary) return;
+    self.appLibrary.frame = self.stage.bounds;
+    [self.appLibrary relayout];
+}
+
+// 首页点「×」删除 App 时拦截系统的确认弹框，换成 iOS 14 风格三选一：从主屏幕移除 / 删除 App / 取消
+- (BOOL)interceptDeleteAlertItem:(id)item {
+    if (!self.started || !self.prefEnabled || !self.prefDeletePrompt) return NO;
+    if (!item) return NO;
+    NSString *cn = NSStringFromClass([item class]) ?: @"";
+    if ([cn rangeOfString:@"DeleteIcon" options:NSCaseInsensitiveSearch].location == NSNotFound &&
+        [cn rangeOfString:@"Uninstall" options:NSCaseInsensitiveSearch].location == NSNotFound) return NO;
+    id icon = nil;
+    @try {
+        SEL s = sel_registerName("icon");
+        if ([item respondsToSelector:s]) icon = ((id (*)(id, SEL))objc_msgSend)(item, s);
+        if (!icon) icon = [item valueForKey:@"icon"];
+    } @catch (NSException *exception) {
+        icon = nil;
+    }
+    NSString *bid = nil;
+    @try {
+        NSArray *sels = @[@"applicationBundleID", @"bundleIdentifier", @"displayIdentifier", @"leafIdentifier"];
+        for (NSString *sn in sels) {
+            SEL s = NSSelectorFromString(sn);
+            if (icon && [icon respondsToSelector:s]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(icon, s);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) { bid = v; break; }
+            }
+        }
+    } @catch (NSException *exception) {
+        bid = nil;
+    }
+    if (bid.length == 0) return NO;
+    NSString *name = nil;
+    @try {
+        SEL s = sel_registerName("displayName");
+        if (icon && [icon respondsToSelector:s]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(icon, s);
+            if ([v isKindOfClass:[NSString class]]) name = v;
+        }
+    } @catch (NSException *exception) {
+        name = nil;
+    }
+    if (name.length == 0) name = [self appNameForBundleID:bid];
+
+    __weak DIIsland *ws = self;
+    id iconRef = icon;
+    NSString *bidCopy = [bid copy];
+    NSString *nameCopy = [name copy];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DIIsland *ss = ws;
+        if (ss) [ss presentDeleteChoiceForApp:nameCopy bundleID:bidCopy icon:iconRef];
+    });
+    return YES;
+}
+
+- (void)presentDeleteChoiceForApp:(NSString *)name bundleID:(NSString *)bid icon:(id)icon {
+    UIViewController *vc = self.rootVC;
+    if (!vc || vc.presentedViewController) return;
+    NSString *title = [NSString stringWithFormat:@"删除“%@”？", name.length ? name : bid];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                              message:@"你可以只从主屏幕移除（App 仍保留在 App 资源库中），或彻底删除 App 及其所有数据。"
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    __weak DIIsland *ws = self;
+    id iconRef = icon;
+    [ac addAction:[UIAlertAction actionWithTitle:@"从主屏幕移除" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        DIIsland *ss = ws;
+        if (!ss) return;
+        BOOL ok = [ss removeIconFromHomeScreen:iconRef bundleID:bid];
+        if (!ok) [ss showNoticeText:@"无法从主屏幕移除该应用" glyph:DPGlyphBolt color:dpOrange() duration:2.4];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"删除 App" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        DIIsland *ss = ws;
+        if (!ss) return;
+        [ss uninstallAppWithBundleID:bid icon:iconRef];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [vc presentViewController:ac animated:YES completion:nil];
+}
+
+- (BOOL)removeIconFromHomeScreen:(id)icon bundleID:(NSString *)bid {
+    Class icc = NSClassFromString(@"SBIconController");
+    SEL sh = sel_registerName("sharedInstance");
+    id ic = (icc && [icc respondsToSelector:sh]) ? ((id (*)(id, SEL))objc_msgSend)((id)icc, sh) : nil;
+    id model = nil;
+    @try {
+        if (ic) model = [ic valueForKey:@"model"];
+    } @catch (NSException *exception) {
+        model = nil;
+    }
+    if (!icon && model) {
+        @try {
+            SEL s = sel_registerName("applicationIconForBundleIdentifier:");
+            if ([model respondsToSelector:s]) icon = ((id (*)(id, SEL, id))objc_msgSend)(model, s, bid);
+            if (!icon) {
+                SEL s2 = sel_registerName("leafIconForIdentifier:");
+                if ([model respondsToSelector:s2]) icon = ((id (*)(id, SEL, id))objc_msgSend)(model, s2, bid);
+            }
+        } @catch (NSException *exception) {
+            icon = nil;
+        }
+    }
+    @try {
+        if (ic && icon) {
+            SEL s1 = sel_registerName("removeIcon:compactFolder:");
+            if ([ic respondsToSelector:s1]) {
+                ((void (*)(id, SEL, id, BOOL))objc_msgSend)(ic, s1, icon, YES);
+                return YES;
+            }
+            SEL s2 = sel_registerName("removeIcon:");
+            if ([ic respondsToSelector:s2]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(ic, s2, icon);
+                return YES;
+            }
+        }
+        if (model) {
+            SEL s3 = sel_registerName("removeIcon:");
+            if (icon && [model respondsToSelector:s3]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(model, s3, icon);
+                return YES;
+            }
+            SEL s4 = sel_registerName("removeIconForIdentifier:");
+            if (bid.length > 0 && [model respondsToSelector:s4]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(model, s4, bid);
+                return YES;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    return NO;
+}
+
+- (void)uninstallAppWithBundleID:(NSString *)bid icon:(id)icon {
+    if (bid.length == 0) return;
+    BOOL ok = NO;
+    @try {
+        Class ws = NSClassFromString(@"LSApplicationWorkspace");
+        if (!ws) {
+            dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+            ws = NSClassFromString(@"LSApplicationWorkspace");
+        }
+        SEL def = sel_registerName("defaultWorkspace");
+        id w = (ws && [ws respondsToSelector:def]) ? ((id (*)(id, SEL))objc_msgSend)((id)ws, def) : nil;
+        SEL s1 = sel_registerName("uninstallApplication:withOptions:");
+        SEL s2 = sel_registerName("uninstallApplication:completionHandler:");
+        if (w && [w respondsToSelector:s1]) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(w, s1, bid, nil);
+            ok = YES;
+        } else if (w && [w respondsToSelector:s2]) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(w, s2, bid, ^(id a, id b) {
+            });
+            ok = YES;
+        }
+    } @catch (NSException *exception) {
+        ok = NO;
+    }
+    if (!ok) {
+        @try {
+            Class icc = NSClassFromString(@"SBIconController");
+            SEL sh = sel_registerName("sharedInstance");
+            id ic = (icc && [icc respondsToSelector:sh]) ? ((id (*)(id, SEL))objc_msgSend)((id)icc, sh) : nil;
+            if (ic && icon) {
+                SEL u1 = sel_registerName("uninstallIcon:animate:");
+                SEL u2 = sel_registerName("uninstallIcon:");
+                if ([ic respondsToSelector:u1]) {
+                    ((void (*)(id, SEL, id, BOOL))objc_msgSend)(ic, u1, icon, YES);
+                    ok = YES;
+                } else if ([ic respondsToSelector:u2]) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(ic, u2, icon);
+                    ok = YES;
+                }
+            }
+        } @catch (NSException *exception) {
+        }
+    }
+    if (!ok) [self showNoticeText:@"删除 App 失败，请重试" glyph:DPGlyphBolt color:dpRed() duration:2.4];
+}
+
+@end
+
+// ================================================================ App Library (应用资源库) UI
+static NSDictionary *dpCategoryNameMap(void) {
+    static NSDictionary *map = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{
+            @"games": @"游戏", @"social-networking": @"社交", @"entertainment": @"娱乐",
+            @"utilities": @"工具", @"productivity": @"效率", @"photo-and-video": @"摄影与录像",
+            @"music": @"音乐", @"shopping": @"购物", @"lifestyle": @"生活", @"education": @"教育",
+            @"finance": @"财务", @"travel": @"旅行", @"news": @"新闻", @"health-and-fitness": @"健康健美",
+            @"food-and-drink": @"美食佳饮", @"navigation": @"导航", @"business": @"商务",
+            @"medical": @"医疗", @"reference": @"参考", @"sports": @"体育", @"weather": @"天气",
+            @"stickers": @"贴纸", @"books": @"图书", @"magazines-and-newspapers": @"报刊杂志",
+            @"graphics-and-design": @"图形与设计", @"developer-tools": @"开发者工具"
+        };
+    });
+    return map;
+}
+
+static NSString *dpCategoryDisplayName(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]] || raw.length == 0) return @"其他";
+    NSString *k = raw.lowercaseString;
+    NSRange r = [k rangeOfString:@"public.app-category."];
+    if (r.location != NSNotFound) k = [k substringFromIndex:NSMaxRange(r)];
+    NSString *v = dpCategoryNameMap()[k];
+    return v ?: @"其他";
+}
+
+static NSArray *dpCategoryOrder(void) {
+    static NSArray *arr = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        arr = @[@"社交", @"娱乐", @"游戏", @"摄影与录像", @"音乐", @"购物", @"生活", @"工具", @"效率", @"教育", @"财务", @"旅行", @"美食佳饮", @"新闻", @"健康健美", @"导航", @"天气", @"商务", @"其他"];
+    });
+    return arr;
+}
+
+static NSString *dpProxyString(id p, NSArray *sels) {
+    for (NSString *n in sels) {
+        @try {
+            SEL s = NSSelectorFromString(n);
+            if (p && [p respondsToSelector:s]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(p, s);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) return v;
+            }
+        } @catch (NSException *exception) {
+        }
+    }
+    return nil;
+}
+
+static void dpEnumerateInstalledApps(void (^block)(NSString *bid, NSString *name, NSString *category)) {
+    if (!block) return;
+    @try {
+        Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        if (!wsCls) {
+            dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+            wsCls = NSClassFromString(@"LSApplicationWorkspace");
+        }
+        SEL defSel = sel_registerName("defaultWorkspace");
+        if (!wsCls || ![wsCls respondsToSelector:defSel]) return;
+        id ws = ((id (*)(id, SEL))objc_msgSend)((id)wsCls, defSel);
+        SEL allSel = sel_registerName("allInstalledApplications");
+        if (![ws respondsToSelector:allSel]) allSel = sel_registerName("allApplications");
+        if (![ws respondsToSelector:allSel]) return;
+        id list = ((id (*)(id, SEL))objc_msgSend)(ws, allSel);
+        if (![list isKindOfClass:[NSArray class]]) return;
+        for (id p in (NSArray *)list) {
+            @try {
+                NSString *bid = dpProxyString(p, @[@"bundleIdentifier"]);
+                if (bid.length == 0) continue;
+                if ([bid isEqualToString:@"com.qwenwork.dynamicpeninsula.prefsapp"]) continue;
+                NSString *type = dpProxyString(p, @[@"applicationType"]);
+                if (type && ![type isEqualToString:@"User"] && ![type isEqualToString:@"System"]) continue;
+                NSString *name = dpProxyString(p, @[@"localizedShortName", @"localizedName", @"displayName"]);
+                if (name.length == 0) name = bid;
+                NSString *cat = nil;
+                @try {
+                    NSURL *url = nil;
+                    SEL bSel = sel_registerName("bundleURL");
+                    if ([p respondsToSelector:bSel]) {
+                        id v = ((id (*)(id, SEL))objc_msgSend)(p, bSel);
+                        if ([v isKindOfClass:[NSURL class]]) url = v;
+                    }
+                    if (url) {
+                        NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[url URLByAppendingPathComponent:@"Info.plist"]];
+                        id ct = info[@"LSApplicationCategoryType"];
+                        if ([ct isKindOfClass:[NSString class]]) cat = ct;
+                    }
+                } @catch (NSException *exception) {
+                    cat = nil;
+                }
+                block(bid, name, dpCategoryDisplayName(cat));
+            } @catch (NSException *exception) {
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
+@interface DPAppLibIconControl : UIControl
+@property (nonatomic, copy) NSString *bid;
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, assign) CGFloat iconSide;
+- (void)configureWithName:(NSString *)name image:(UIImage *)image side:(CGFloat)side;
+@end
+
+@implementation DPAppLibIconControl
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _iconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _iconView.contentMode = UIViewContentModeScaleAspectFill;
+        _iconView.layer.cornerRadius = 14.0;
+        _iconView.layer.masksToBounds = YES;
+        _iconView.backgroundColor = [UIColor colorWithWhite:0.24 alpha:1.0];
+        _iconView.userInteractionEnabled = NO;
+        [self addSubview:_iconView];
+        [self addTarget:self action:@selector(pDown) forControlEvents:UIControlEventTouchDown];
+        [self addTarget:self action:@selector(pUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    }
+    return self;
+}
+- (void)pDown {
+    [UIView animateWithDuration:0.09 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = CGAffineTransformMakeScale(0.86, 0.86);
+    } completion:nil];
+}
+- (void)pUp {
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.55 initialSpringVelocity:1.0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+- (void)configureWithName:(NSString *)name image:(UIImage *)image side:(CGFloat)side {
+    for (UIView *v in self.subviews) {
+        if (v != self.iconView) [v removeFromSuperview];
+    }
+    [self.iconView.subviews makeObjectsPerformSelector:@selector(removeFromSuperview)];
+    self.iconSide = side;
+    CGFloat w = self.bounds.size.width;
+    self.iconView.frame = CGRectMake((w - side) / 2.0, 0.0, side, side);
+    self.iconView.layer.cornerRadius = side * 0.235;
+    self.iconView.hidden = NO;
+    if ([image isKindOfClass:[UIImage class]]) {
+        self.iconView.image = image;
+        self.iconView.backgroundColor = [UIColor colorWithWhite:0.24 alpha:1.0];
+    } else {
+        self.iconView.image = nil;
+        static NSArray *palette = nil;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            palette = @[[UIColor colorWithRed:0.16 green:0.55 blue:0.95 alpha:1.0],
+                        [UIColor colorWithRed:0.22 green:0.72 blue:0.40 alpha:1.0],
+                        [UIColor colorWithRed:0.96 green:0.52 blue:0.16 alpha:1.0],
+                        [UIColor colorWithRed:0.86 green:0.28 blue:0.42 alpha:1.0],
+                        [UIColor colorWithRed:0.54 green:0.36 blue:0.92 alpha:1.0],
+                        [UIColor colorWithRed:0.12 green:0.68 blue:0.72 alpha:1.0]];
+        });
+        NSUInteger h = [(self.bid ?: name ?: @"?") hash];
+        self.iconView.backgroundColor = palette[h % palette.count];
+        UILabel *fl = dpLabel([UIFont systemFontOfSize:side * 0.42 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+        fl.textAlignment = NSTextAlignmentCenter;
+        fl.text = name.length ? [[name substringToIndex:1] uppercaseString] : @"?";
+        fl.frame = CGRectMake(0.0, 0.0, side, side);
+        [self.iconView addSubview:fl];
+    }
+    UILabel *l = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.96 alpha:1.0]);
+    l.textAlignment = NSTextAlignmentCenter;
+    l.frame = CGRectMake(-6.0, side + 5.0, w + 12.0, 15.0);
+    l.text = name;
+    [self addSubview:l];
+}
+@end
+
+@interface DPAppLibCard : UIControl
+@property (nonatomic, copy) NSString *category;
+@property (nonatomic, strong) UILabel *titleLabel;
+- (void)configureWithCategory:(NSString *)cat apps:(NSArray *)apps icons:(NSArray *)icons;
+@end
+
+@implementation DPAppLibCard
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.11];
+        self.layer.cornerRadius = 26.0;
+        self.layer.borderWidth = 0.6;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        self.clipsToBounds = YES;
+        _titleLabel = dpLabel([UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+        [self addSubview:_titleLabel];
+        [self addTarget:self action:@selector(pDown) forControlEvents:UIControlEventTouchDown];
+        [self addTarget:self action:@selector(pUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    }
+    return self;
+}
+- (void)pDown {
+    [UIView animateWithDuration:0.10 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = CGAffineTransformMakeScale(0.955, 0.955);
+        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+    } completion:nil];
+}
+- (void)pUp {
+    [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.transform = CGAffineTransformIdentity;
+        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.11];
+    } completion:nil];
+}
+- (void)configureWithCategory:(NSString *)cat apps:(NSArray *)apps icons:(NSArray *)icons {
+    for (UIView *v in self.subviews) {
+        if (v != self.titleLabel) [v removeFromSuperview];
+    }
+    self.category = cat;
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    self.titleLabel.frame = CGRectMake(16.0, h - 30.0, w - 32.0, 20.0);
+    self.titleLabel.text = cat;
+    CGFloat mini = 30.0, gap = 7.0, x0 = 14.0, y0 = 12.0;
+    NSInteger maxN = MIN((NSInteger)apps.count, 9);
+    for (NSInteger i = 0; i < maxN; i++) {
+        NSInteger col = i % 3, row = i / 3;
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x0 + col * (mini + gap), y0 + row * (mini + gap), mini, mini)];
+        iv.contentMode = UIViewContentModeScaleAspectFill;
+        iv.layer.cornerRadius = 7.5;
+        iv.clipsToBounds = YES;
+        iv.backgroundColor = [UIColor colorWithWhite:0.24 alpha:1.0];
+        id img = (i < (NSInteger)icons.count) ? icons[(NSUInteger)i] : nil;
+        if ([img isKindOfClass:[UIImage class]]) {
+            iv.image = (UIImage *)img;
+        } else {
+            NSDictionary *app = apps[(NSUInteger)i];
+            UILabel *fl = dpLabel([UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold], [UIColor whiteColor]);
+            fl.textAlignment = NSTextAlignmentCenter;
+            NSString *nm = app[@"name"] ?: @"?";
+            fl.text = nm.length ? [[nm substringToIndex:1] uppercaseString] : @"?";
+            fl.frame = CGRectMake(0.0, 0.0, mini, mini);
+            [iv addSubview:fl];
+        }
+        [self addSubview:iv];
+    }
+    if (apps.count > 9) {
+        UILabel *more = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold], [UIColor colorWithWhite:0.75 alpha:1.0]);
+        more.textAlignment = NSTextAlignmentRight;
+        more.frame = CGRectMake(w - 86.0, h - 27.0, 70.0, 16.0);
+        more.text = [NSString stringWithFormat:@"+%lu", (unsigned long)(apps.count - 9)];
+        [self addSubview:more];
+    }
+}
+@end
+
+@implementation DPAppLibraryView
+- (instancetype)initWithFrame:(CGRect)frame iconProvider:(UIImage *(^)(NSString *))provider onLaunch:(void (^)(NSString *))onLaunch {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.iconProvider = provider;
+        self.onLaunch = onLaunch;
+        self.backgroundColor = [UIColor clearColor];
+        self.clipsToBounds = YES;
+        self.cards = [NSMutableArray array];
+
+        self.blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
+        self.blur.userInteractionEnabled = NO;
+        [self addSubview:self.blur];
+        self.dim = [[UIView alloc] initWithFrame:CGRectZero];
+        self.dim.backgroundColor = [UIColor colorWithWhite:0.03 alpha:0.42];
+        self.dim.userInteractionEnabled = NO;
+        [self addSubview:self.dim];
+
+        self.titleLabel = dpLabel([UIFont systemFontOfSize:30.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+        self.titleLabel.text = @"App 资源库";
+        [self addSubview:self.titleLabel];
+
+        self.doneButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        self.doneButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        self.doneButton.layer.cornerRadius = 15.0;
+        self.doneButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+        [self.doneButton setTitle:@"完成" forState:UIControlStateNormal];
+        [self.doneButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [self.doneButton addTarget:self action:@selector(doneTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:self.doneButton];
+
+        self.searchField = [[UITextField alloc] initWithFrame:CGRectZero];
+        self.searchField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.15];
+        self.searchField.layer.cornerRadius = 12.0;
+        self.searchField.textColor = [UIColor whiteColor];
+        self.searchField.tintColor = [UIColor whiteColor];
+        self.searchField.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        self.searchField.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"搜索 App" attributes:@{ NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.55] }];
+        self.searchField.returnKeyType = UIReturnKeySearch;
+        self.searchField.clearButtonMode = UITextFieldViewModeWhileEditing;
+        self.searchField.delegate = self;
+        UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 14.0, 38.0)];
+        self.searchField.leftView = pad;
+        self.searchField.leftViewMode = UITextFieldViewModeAlways;
+        [self.searchField addTarget:self action:@selector(searchChanged:) forControlEvents:UIControlEventEditingChanged];
+        [self addSubview:self.searchField];
+
+        self.scroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        self.scroll.alwaysBounceVertical = YES;
+        self.scroll.showsVerticalScrollIndicator = YES;
+        self.scroll.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+        [self addSubview:self.scroll];
+        self.content = [[UIView alloc] initWithFrame:CGRectZero];
+        [self.scroll addSubview:self.content];
+
+        self.resultsScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        self.resultsScroll.alwaysBounceVertical = YES;
+        self.resultsScroll.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+        self.resultsScroll.hidden = YES;
+        [self addSubview:self.resultsScroll];
+
+        self.detailView = [[UIView alloc] initWithFrame:CGRectZero];
+        self.detailView.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.95];
+        self.detailView.hidden = YES;
+        [self addSubview:self.detailView];
+        self.backButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        self.backButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        self.backButton.layer.cornerRadius = 17.0;
+        self.backButton.titleLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+        [self.backButton setTitle:@"‹ 返回" forState:UIControlStateNormal];
+        [self.backButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [self.backButton addTarget:self action:@selector(backFromDetail) forControlEvents:UIControlEventTouchUpInside];
+        [self.detailView addSubview:self.backButton];
+        self.detailTitleLabel = dpLabel([UIFont systemFontOfSize:24.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+        [self.detailView addSubview:self.detailTitleLabel];
+        self.detailScroll = [[UIScrollView alloc] initWithFrame:CGRectZero];
+        self.detailScroll.alwaysBounceVertical = YES;
+        self.detailScroll.indicatorStyle = UIScrollViewIndicatorStyleWhite;
+        [self.detailView addSubview:self.detailScroll];
+
+        UISwipeGestureRecognizer *sw = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(swipeRightClose)];
+        sw.direction = UISwipeGestureRecognizerDirectionRight;
+        sw.cancelsTouchesInView = NO;
+        [self addGestureRecognizer:sw];
+        [self loadAppsIfNeeded];
+    }
+    return self;
+}
+
+- (void)loadAppsIfNeeded {
+    if (self.built) return;
+    self.built = YES;
+    NSMutableArray *arr = [NSMutableArray array];
+    __weak DPAppLibraryView *ws = self;
+    dpEnumerateInstalledApps(^(NSString *bid, NSString *name, NSString *category) {
+        DPAppLibraryView *ss = ws;
+        if (!ss) return;
+        UIImage *icon = ss.iconProvider ? ss.iconProvider(bid) : nil;
+        NSMutableDictionary *d = [NSMutableDictionary dictionary];
+        d[@"id"] = bid;
+        d[@"name"] = name;
+        d[@"cat"] = category ?: @"其他";
+        if (icon) d[@"icon"] = icon;
+        [arr addObject:d];
+    });
+    [arr sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]];
+    }];
+    self.entries = arr;
+}
+
+- (NSArray *)groupedCategories {
+    NSMutableDictionary *by = [NSMutableDictionary dictionary];
+    for (NSDictionary *e in self.entries) {
+        NSString *c = e[@"cat"] ?: @"其他";
+        NSMutableArray *a = by[c];
+        if (!a) {
+            a = [NSMutableArray array];
+            by[c] = a;
+        }
+        [a addObject:e];
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableSet *used = [NSMutableSet set];
+    for (NSString *c in dpCategoryOrder()) {
+        NSArray *a = by[c];
+        if (a.count == 0) continue;
+        [out addObject:@{ @"cat": c, @"apps": a }];
+        [used addObject:c];
+    }
+    for (NSString *c in by) {
+        if ([used containsObject:c]) continue;
+        [out addObject:@{ @"cat": c, @"apps": by[c] }];
+    }
+    return out;
+}
+
+- (void)layoutCards {
+    CGFloat W = self.bounds.size.width;
+    CGFloat margin = 14.0, gap = 12.0;
+    CGFloat colW = floor((W - margin * 2.0 - gap) / 2.0);
+    CGFloat cardH = 158.0;
+    CGFloat colY[2] = { 0.0, 0.0 };
+    for (DPAppLibCard *card in self.cards) {
+        NSInteger col = (colY[0] <= colY[1]) ? 0 : 1;
+        card.frame = CGRectMake(margin + col * (colW + gap), colY[col], colW, cardH);
+        NSArray *apps = objc_getAssociatedObject(card, "dpApps") ?: @[];
+        NSMutableArray *icons = [NSMutableArray array];
+        for (NSDictionary *e in apps) {
+            id ic = e[@"icon"];
+            [icons addObject:(ic ? ic : [NSNull null])];
+        }
+        [card configureWithCategory:card.category apps:apps icons:icons];
+        colY[col] += cardH + gap;
+    }
+    CGFloat maxY = MAX(colY[0], colY[1]);
+    self.content.frame = CGRectMake(0.0, 0.0, W, maxY + 24.0);
+    self.scroll.contentSize = CGSizeMake(W, maxY + 24.0);
+}
+
+- (void)rebuildCards {
+    for (UIView *v in self.cards) [v removeFromSuperview];
+    self.cards = [NSMutableArray array];
+    for (NSDictionary *g in [self groupedCategories]) {
+        DPAppLibCard *card = [[DPAppLibCard alloc] initWithFrame:CGRectZero];
+        card.category = g[@"cat"];
+        objc_setAssociatedObject(card, "dpApps", g[@"apps"], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [card addTarget:self action:@selector(cardTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [self.content addSubview:card];
+        [self.cards addObject:card];
+    }
+    [self layoutCards];
+}
+
+- (void)layoutDetail {
+    if (self.detailView.hidden) return;
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    self.detailView.frame = self.bounds;
+    self.backButton.frame = CGRectMake(14.0, 20.0, 78.0, 34.0);
+    self.detailTitleLabel.frame = CGRectMake(102.0, 20.0, W - 116.0, 34.0);
+    self.detailScroll.frame = CGRectMake(0.0, 62.0, W, H - 62.0);
+}
+
+- (void)layoutForCurrentSize {
+    CGFloat W = self.bounds.size.width, H = self.bounds.size.height;
+    self.blur.frame = self.bounds;
+    self.dim.frame = self.bounds;
+    BOOL land = (W > H);
+    CGFloat topPad = land ? 10.0 : 22.0;
+    self.titleLabel.frame = CGRectMake(20.0, topPad, W - 120.0, 38.0);
+    self.doneButton.frame = CGRectMake(W - 20.0 - 58.0, topPad + 5.0, 58.0, 30.0);
+    self.searchField.frame = CGRectMake(16.0, topPad + 46.0, W - 32.0, 38.0);
+    CGFloat listTop = topPad + 46.0 + 38.0 + 8.0;
+    self.scroll.frame = CGRectMake(0.0, listTop, W, H - listTop);
+    self.resultsScroll.frame = self.scroll.frame;
+    [self layoutCards];
+    [self layoutDetail];
+}
+
+- (void)relayout {
+    [self layoutForCurrentSize];
+    if (!self.detailView.hidden && self.detailApps) [self buildGridInScroll:self.detailScroll apps:self.detailApps];
+}
+
+- (void)showAnimated {
+    [self loadAppsIfNeeded];
+    self.hidden = NO;
+    self.searchField.text = @"";
+    self.resultsScroll.hidden = YES;
+    self.detailView.hidden = YES;
+    self.scroll.hidden = NO;
+    [self layoutForCurrentSize];
+    [self rebuildCards];
+    self.scroll.contentOffset = CGPointMake(0.0, 0.0);
+    self.alpha = 0.0;
+    self.transform = CGAffineTransformMakeScale(1.06, 1.06);
+    self.blur.alpha = 0.0;
+    self.dim.alpha = 0.0;
+    [UIView animateWithDuration:0.30 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.alpha = 1.0;
+        self.blur.alpha = 0.92;
+        self.dim.alpha = 1.0;
+        self.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    NSInteger idx = 0;
+    for (DPAppLibCard *card in self.cards) {
+        card.alpha = 0.0;
+        card.transform = CGAffineTransformMakeScale(0.86, 0.86);
+        [UIView animateWithDuration:0.46 delay:0.03 + idx * 0.025 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            card.alpha = 1.0;
+            card.transform = CGAffineTransformIdentity;
+        } completion:nil];
+        idx++;
+    }
+}
+
+- (void)dismissAnimated {
+    if (self.hidden) return;
+    [self endEditing:YES];
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.alpha = 0.0;
+        self.transform = CGAffineTransformMakeScale(1.05, 1.05);
+    } completion:^(BOOL finished) {
+        self.hidden = YES;
+        self.alpha = 1.0;
+        self.transform = CGAffineTransformIdentity;
+        self.detailView.hidden = YES;
+        self.resultsScroll.hidden = YES;
+        self.scroll.hidden = NO;
+    }];
+}
+
+- (void)doneTapped {
+    [self dismissAnimated];
+}
+
+- (void)swipeRightClose {
+    if (!self.detailView.hidden) {
+        [self backFromDetail];
+    } else {
+        [self dismissAnimated];
+    }
+}
+
+- (void)cardTapped:(DPAppLibCard *)card {
+    if (card.category.length == 0) return;
+    self.detailCategory = card.category;
+    NSArray *apps = objc_getAssociatedObject(card, "dpApps") ?: @[];
+    self.detailApps = apps;
+    self.detailTitleLabel.text = card.category;
+    self.detailView.hidden = NO;
+    [self layoutDetail];
+    [self buildGridInScroll:self.detailScroll apps:apps];
+    self.detailScroll.contentOffset = CGPointZero;
+    self.detailView.alpha = 0.0;
+    self.detailView.transform = CGAffineTransformMakeTranslation(self.bounds.size.width * 0.25, 0.0);
+    [UIView animateWithDuration:0.30 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0.5 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.detailView.alpha = 1.0;
+        self.detailView.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
+- (void)backFromDetail {
+    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+        self.detailView.alpha = 0.0;
+        self.detailView.transform = CGAffineTransformMakeTranslation(self.bounds.size.width * 0.22, 0.0);
+    } completion:^(BOOL finished) {
+        self.detailView.hidden = YES;
+        self.detailView.transform = CGAffineTransformIdentity;
+        self.detailView.alpha = 1.0;
+    }];
+}
+
+- (void)searchChanged:(UITextField *)tf {
+    NSString *q = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (q.length == 0) {
+        self.resultsScroll.hidden = YES;
+        self.scroll.hidden = NO;
+        return;
+    }
+    NSMutableArray *hits = [NSMutableArray array];
+    for (NSDictionary *e in self.entries) {
+        NSString *nm = [e[@"name"] lowercaseString] ?: @"";
+        NSString *bid = [e[@"id"] lowercaseString] ?: @"";
+        if ([nm rangeOfString:q].location != NSNotFound || [bid rangeOfString:q].location != NSNotFound) {
+            [hits addObject:e];
+        }
+    }
+    self.scroll.hidden = YES;
+    self.resultsScroll.hidden = NO;
+    [self buildGridInScroll:self.resultsScroll apps:hits];
+    self.resultsScroll.contentOffset = CGPointZero;
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (void)buildGridInScroll:(UIScrollView *)sv apps:(NSArray *)apps {
+    for (UIView *v in sv.subviews) [v removeFromSuperview];
+    CGFloat W = sv.bounds.size.width;
+    if (apps.count == 0) {
+        UILabel *empty = dpLabel([UIFont systemFontOfSize:15.0 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.7 alpha:1.0]);
+        empty.textAlignment = NSTextAlignmentCenter;
+        empty.text = @"没有找到 App";
+        empty.frame = CGRectMake(0.0, 70.0, W, 24.0);
+        [sv addSubview:empty];
+        sv.contentSize = CGSizeMake(W, sv.bounds.size.height + 1.0);
+        return;
+    }
+    NSInteger cols = (W > 520.0) ? 7 : ((W > 400.0) ? 5 : 4);
+    CGFloat margin = 14.0, gap = 10.0;
+    CGFloat cellW = floor((W - margin * 2.0 - gap * (cols - 1)) / cols);
+    CGFloat side = MIN(60.0, cellW - 6.0);
+    CGFloat cellH = side + 24.0;
+    for (NSUInteger i = 0; i < apps.count; i++) {
+        NSDictionary *e = apps[i];
+        NSInteger col = (NSInteger)(i % (NSUInteger)cols);
+        NSInteger row = (NSInteger)(i / (NSUInteger)cols);
+        CGFloat y = 10.0 + row * (cellH + 10.0);
+        DPAppLibIconControl *ctl = [[DPAppLibIconControl alloc] initWithFrame:CGRectMake(margin + col * (cellW + gap), y, cellW, cellH)];
+        ctl.bid = e[@"id"];
+        [ctl configureWithName:e[@"name"] image:e[@"icon"] side:side];
+        objc_setAssociatedObject(ctl, "dpEntry", e, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [ctl addTarget:self action:@selector(iconTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [sv addSubview:ctl];
+    }
+    NSInteger rows = (NSInteger)((apps.count + (NSUInteger)cols - 1) / (NSUInteger)cols);
+    CGFloat cy = 10.0 + rows * (cellH + 10.0) + 20.0;
+    sv.contentSize = CGSizeMake(W, MAX(cy, sv.bounds.size.height + 1.0));
+}
+
+- (void)iconTapped:(DPAppLibIconControl *)ctl {
+    NSDictionary *e = objc_getAssociatedObject(ctl, "dpEntry");
+    if (!e) return;
+    NSString *bid = e[@"id"];
+    if (bid.length == 0) return;
+    CGRect iconRect = ctl.iconView ? [ctl.iconView convertRect:ctl.iconView.bounds toView:self] : [ctl convertRect:ctl.bounds toView:self];
+    UIImageView *zoom = [[UIImageView alloc] initWithFrame:iconRect];
+    zoom.image = ctl.iconView.image;
+    zoom.backgroundColor = ctl.iconView.backgroundColor;
+    zoom.contentMode = UIViewContentModeScaleAspectFill;
+    zoom.layer.cornerRadius = ctl.iconView.layer.cornerRadius;
+    zoom.layer.masksToBounds = YES;
+    [self addSubview:zoom];
+    if (ctl.iconView) ctl.iconView.hidden = YES;
+    CGPoint center = CGPointMake(self.bounds.size.width / 2.0, self.bounds.size.height / 2.0);
+    __weak DPAppLibraryView *ws = self;
+    [UIView animateWithDuration:0.36 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+        zoom.center = center;
+        zoom.transform = CGAffineTransformMakeScale(7.5, 7.5);
+        zoom.alpha = 0.0;
+        self.alpha = 0.0;
+    } completion:^(BOOL finished) {
+        [zoom removeFromSuperview];
+        DPAppLibraryView *ss = ws;
+        if (!ss) return;
+        ss.hidden = YES;
+        ss.alpha = 1.0;
+        ss.transform = CGAffineTransformIdentity;
+        ss.detailView.hidden = YES;
+        ss.resultsScroll.hidden = YES;
+        ss.scroll.hidden = NO;
+        if (ctl.iconView) ctl.iconView.hidden = NO;
+        if (ss.onLaunch) ss.onLaunch(bid);
+    }];
+}
 @end
