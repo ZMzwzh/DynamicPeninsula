@@ -3218,12 +3218,12 @@ static NSArray *dpParseLRC(NSString *lrc) {
 
 - (void)handleSiriActiveChanged:(BOOL)active {
     void (^work)(void) = ^{
-        if (!self.prefSiri) active = NO;
-        if (active == self.siriActive) return;
-        self.siriActive = active;
+        BOOL want = (active && self.prefSiri);
+        if (want == self.siriActive) return;
+        self.siriActive = want;
         UIView *g = self.siriGlow;
         if (!g) return;
-        if (active) {
+        if (want) {
             g.hidden = NO;
             [self startSiriGlowAnimations];
             [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
