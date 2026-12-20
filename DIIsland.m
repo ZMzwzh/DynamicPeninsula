@@ -1,4 +1,4 @@
-// DynamicPeninsula (灵动半岛) v1.3.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
+// DynamicPeninsula (灵动半岛) v1.7.0 — Dynamic-Island style notch / peninsula for iOS 12 (iPhone 6)
 // Injected into SpringBoard. All private APIs are resolved dynamically and guarded.
 
 #import "DIIsland.h"
@@ -47,29 +47,49 @@ typedef NS_ENUM(NSInteger, DPGlyph) {
     DPGlyphPrev,
     DPGlyphBell,
     DPGlyphBellSlash,
-    DPGlyphSpeaker
+    DPGlyphSpeaker,
+    DPGlyphTorch
 };
 
 // ---------------------------------------------------------------- prefs helpers
-static BOOL dpBool(NSString *key, BOOL def) {
-    id v = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)DP_DOMAIN);
+// The desktop app writes straight to /var/mobile/Library/Preferences (a standalone app's
+// CFPreferences domain lives in its own container, so CFPreferences alone never reached
+// SpringBoard). Read that plist file directly first, then fall back to CFPreferences
+// (which is where the Settings bundle writes).
+static NSString *const DPPrefsPlistPath = @"/var/mobile/Library/Preferences/com.qwenwork.dynamicpeninsula.plist";
+
+static id dpRawPref(NSDictionary *pd, NSString *key) {
+    // If the global plist exists it is authoritative (all writers, incl. the Settings bundle,
+    // persist the whole domain there); otherwise fall back to CFPreferences.
+    if (pd) return pd[key];
+    return (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)DP_DOMAIN);
+}
+
+static BOOL dpBoolIn(NSDictionary *pd, NSString *key, BOOL def) {
+    id v = dpRawPref(pd, key);
     if (!v) return def;
     if ([v respondsToSelector:@selector(boolValue)]) return [v boolValue];
     return def;
 }
 
-static CGFloat dpDouble(NSString *key, CGFloat def) {
-    id v = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)DP_DOMAIN);
+static CGFloat dpDoubleIn(NSDictionary *pd, NSString *key, CGFloat def) {
+    id v = dpRawPref(pd, key);
     if (!v) return def;
     if ([v respondsToSelector:@selector(doubleValue)]) return (CGFloat)[v doubleValue];
     return def;
 }
 
-static NSString *dpString(NSString *key, NSString *def) {
-    id v = (__bridge_transfer id)CFPreferencesCopyAppValue((__bridge CFStringRef)key, (__bridge CFStringRef)DP_DOMAIN);
+static NSString *dpStringIn(NSDictionary *pd, NSString *key, NSString *def) {
+    id v = dpRawPref(pd, key);
     if (!v) return def;
     if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
     return def;
+}
+
+static CGFloat dpClamp(CGFloat v, CGFloat lo, CGFloat hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
 }
 
 // ---------------------------------------------------------------- colors / fonts
@@ -169,10 +189,21 @@ static UILabel *dpLabel(UIFont *font, UIColor *color) {
                 [sh addLineToPoint:CGPointMake(r.origin.x + r.size.width * 0.30, r.origin.y + r.size.height * 0.22)];
                 [sh addQuadCurveToPoint:CGPointMake(r.origin.x + r.size.width * 0.72, r.origin.y + r.size.height * 0.26) controlPoint:CGPointMake(r.origin.x + r.size.width * 0.54, r.origin.y + r.size.height * 0.02)];
             }
-            sh.lineWidth = MAX(1.5, r.size.width * 0.11);
+            [c setStroke];
+            sh.lineWidth = MAX(1.6, r.size.width * 0.12);
             sh.lineCapStyle = kCGLineCapRound;
             sh.lineJoinStyle = kCGLineJoinRound;
             [sh stroke];
+            break;
+        }
+        case DPGlyphTorch: {
+            // head (top) + handle (bottom) + a tiny light ray
+            UIBezierPath *head = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.18, h * 0.08, w * 0.64, h * 0.28) cornerRadius:w * 0.10];
+            [head fill];
+            UIBezierPath *neck = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.36, h * 0.32, w * 0.28, h * 0.18) cornerRadius:w * 0.05];
+            [neck fill];
+            UIBezierPath *grip = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.36, h * 0.58, w * 0.28, h * 0.34) cornerRadius:w * 0.08];
+            [grip fill];
             break;
         }
         case DPGlyphPrev: {
@@ -552,6 +583,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, copy) NSString *prefEqColor;
 @property (nonatomic, assign) CGFloat prefCompactWidth;
 @property (nonatomic, assign) CGFloat prefAutoCollapse;
+@property (nonatomic, assign) CGFloat prefIdleWidth;
+@property (nonatomic, assign) CGFloat prefIdleHeight;
 
 // music
 @property (nonatomic, assign) BOOL mediaSetup;
@@ -619,6 +652,10 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) BOOL siriActive;
 @property (nonatomic, strong) UIView *siriGlow;
 @property (nonatomic, strong) CAGradientLayer *siriGradient;
+@property (nonatomic, strong) NSMutableArray *siriBlobs;
+@property (nonatomic, strong) CAGradientLayer *siriRim;
+@property (nonatomic, strong) CAGradientLayer *siriRimGlow;
+@property (nonatomic, strong) CAGradientLayer *siriRimGlowOuter;
 
 // flashlight (torch)
 @property (nonatomic, assign) BOOL torchOn;
@@ -628,6 +665,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 @property (nonatomic, assign) NSTimeInterval lastTorchApply;
 @property (nonatomic, strong) UIView *levelTrack;
 @property (nonatomic, strong) UIView *levelFill;
+@property (nonatomic, strong) UIView *levelKnob;
+@property (nonatomic, strong) AVCaptureDevice *torchDevice;
 
 // ringer switch
 @property (nonatomic, assign) BOOL ringerInitialized;
@@ -656,15 +695,23 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)updateStageOrientation;
 - (void)setupSiriGlow;
 - (void)layoutSiriGlow;
+- (void)buildSiriGlowLayers;
+- (UIBezierPath *)siriEdgePathInBounds:(CGRect)b inset:(CGFloat)inset radius:(CGFloat)radius;
 - (void)startSiriGlowAnimations;
 - (void)handleSiriActiveChanged:(BOOL)active;
 - (void)pollSiriState;
 - (void)pulseIslandSmall;
+- (void)playIslandScaleBounceFrom:(CGFloat)from peak:(CGFloat)peak settle:(CGFloat)settle duration:(NSTimeInterval)duration;
 - (void)setupLockObserver;
 - (void)handleLockStateChanged:(BOOL)locked;
 - (CGFloat)layoutWidth;
+- (CGFloat)compactHeight;
 - (UIColor *)eqColorForName:(NSString *)name;
 - (void)pollTorchAndRinger;
+- (void)pollTorchState;
+- (AVCaptureDevice *)torchDevice;
+- (BOOL)applyTorchViaCapture:(CGFloat)level;
+- (void)applyTorchViaSystemLevel:(CGFloat)level;
 - (unsigned long long)currentFlashlightLevel;
 - (CGFloat)fractionForTorchLevel:(unsigned long long)level;
 - (unsigned long long)torchLevelForFraction:(CGFloat)fraction;
@@ -787,6 +834,9 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         _prefCompactWidth = 126.0;
         _prefAutoCollapse = 6.0;
         _prefIdleStyle = -1;
+        _prefIdleWidth = 162.0;
+        _prefIdleHeight = 32.0;
+        _prefEqColor = @"pink";
         _timerState = 0;
         _batteryLevel = -1.0f;
     }
@@ -830,31 +880,49 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
 // ---------------------------------------------------------------- prefs
 - (void)loadPrefs {
-    BOOL en = dpBool(@"enabled", YES);
-    BOOL mu = dpBool(@"music", YES);
-    BOOL no = dpBool(@"notifications", YES);
-    BOOL ca = dpBool(@"calls", YES);
-    BOOL ba = dpBool(@"battery", YES);
-    BOOL ti = dpBool(@"timer", YES);
-    BOOL rc = dpBool(@"recording", YES);
-    BOOL fi = dpBool(@"flyin", YES);
-    BOOL fl = dpBool(@"flashlight", YES);
-    BOOL ri = dpBool(@"ringer", YES);
-    BOOL vh = dpBool(@"volumeHUD", YES);
-    BOOL ly = dpBool(@"lyrics", YES);
-    BOOL si = dpBool(@"siri", YES);
-    NSString *eq = dpString(@"eqColor", @"pink");
-    NSString *st = dpString(@"idleStyle", @"notch13");
+    // Read the global preferences plist straight from disk so changes made by the desktop
+    // app (which writes the file directly) are always picked up, even if cfprefsd cached
+    // an older copy. CFPreferences remains as fallback for the Settings bundle.
+    NSDictionary *pd = [NSDictionary dictionaryWithContentsOfFile:DPPrefsPlistPath];
+    if (![pd isKindOfClass:[NSDictionary class]]) pd = nil;
+
+    BOOL en = dpBoolIn(pd, @"enabled", YES);
+    BOOL mu = dpBoolIn(pd, @"music", YES);
+    BOOL no = dpBoolIn(pd, @"notifications", YES);
+    BOOL ca = dpBoolIn(pd, @"calls", YES);
+    BOOL ba = dpBoolIn(pd, @"battery", YES);
+    BOOL ti = dpBoolIn(pd, @"timer", YES);
+    BOOL rc = dpBoolIn(pd, @"recording", YES);
+    BOOL fi = dpBoolIn(pd, @"flyin", YES);
+    BOOL fl = dpBoolIn(pd, @"flashlight", YES);
+    BOOL ri = dpBoolIn(pd, @"ringer", YES);
+    BOOL vh = dpBoolIn(pd, @"volumeHUD", YES);
+    BOOL ly = dpBoolIn(pd, @"lyrics", YES);
+    BOOL si = dpBoolIn(pd, @"siri", YES);
+    NSString *eq = dpStringIn(pd, @"eqColor", @"pink");
+    NSString *st = dpStringIn(pd, @"idleStyle", @"notch13");
     NSInteger style = DPIdleStyleNotch13;
     if ([st isEqualToString:@"notch12"]) style = DPIdleStyleNotch12;
     else if ([st isEqualToString:@"capsule"]) style = DPIdleStyleCapsule;
     else if ([st isEqualToString:@"none"]) style = DPIdleStyleNone;
-    CGFloat cw = dpDouble(@"compactWidth", 126.0);
-    if (cw < 104.0) cw = 104.0;
-    if (cw > 170.0) cw = 170.0;
-    CGFloat ac = dpDouble(@"autoCollapse", 6.0);
-    if (ac < 2.0) ac = 2.0;
-    if (ac > 15.0) ac = 15.0;
+
+    CGFloat legacyCapsuleW = dpClamp(dpDoubleIn(pd, @"compactWidth", 126.0), 104.0, 200.0);
+    CGFloat cw = legacyCapsuleW;
+    // 半岛长度（宽）：新键 islandLength 优先；未设置时沿用各样式默认值 / 旧 compactWidth
+    if (dpRawPref(pd, @"islandLength") != nil) {
+        cw = dpDoubleIn(pd, @"islandLength", 162.0);
+    } else if (style == DPIdleStyleCapsule) {
+        cw = legacyCapsuleW;
+    } else if (style == DPIdleStyleNotch12) {
+        cw = 204.0;
+    } else {
+        cw = 162.0;
+    }
+    cw = dpClamp(cw, 110.0, 320.0);
+    // 半岛厚度（高）
+    CGFloat defaultH = (style == DPIdleStyleNotch12) ? 33.0 : ((style == DPIdleStyleCapsule) ? 34.0 : 32.0);
+    CGFloat ih = dpClamp(dpDoubleIn(pd, @"islandHeight", defaultH), 22.0, 52.0);
+    CGFloat ac = dpClamp(dpDoubleIn(pd, @"autoCollapse", 6.0), 2.0, 15.0);
 
     BOOL changed = (en != self.prefEnabled) || (style != self.prefIdleStyle) ||
                    (mu != self.prefMusic) || (no != self.prefNotif) || (ca != self.prefCall) ||
@@ -862,7 +930,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
                    (fi != self.prefFlyIn) || (fl != self.prefFlashlight) || (ri != self.prefRinger) ||
                    (vh != self.prefVolumeHUD) || (ly != self.prefLyrics) || (si != self.prefSiri) ||
                    ![eq isEqualToString:self.prefEqColor ?: @""] ||
-                   (cw != self.prefCompactWidth) || (ac != self.prefAutoCollapse);
+                   (legacyCapsuleW != self.prefCompactWidth) || (ac != self.prefAutoCollapse) ||
+                   (cw != self.prefIdleWidth) || (ih != self.prefIdleHeight);
     self.prefEnabled = en;
     self.prefIdleStyle = style;
     self.prefMusic = mu;
@@ -878,9 +947,12 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.prefLyrics = ly;
     self.prefSiri = si;
     self.prefEqColor = eq;
-    self.prefCompactWidth = cw;
+    self.prefCompactWidth = legacyCapsuleW;
     self.prefAutoCollapse = ac;
+    self.prefIdleWidth = cw;
+    self.prefIdleHeight = ih;
     if (changed) self.needsRender = YES;
+    if (!si && self.siriActive) [self handleSiriActiveChanged:NO];
 }
 
 // ---------------------------------------------------------------- window
@@ -950,7 +1022,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     pan.cancelsTouchesInView = NO;
     pan.maximumNumberOfTouches = 1;
     [self.island addGestureRecognizer:pan];
-    [pan requireGestureRecognizerToFail:press];
+    // 拖动不需要等待长按失败：手电筒面板上按下即可立即拖动调亮度
     [swUp requireGestureRecognizerToFail:press];
 }
 
@@ -1048,26 +1120,43 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     return (self.prefIdleStyle == DPIdleStyleNotch13 || self.prefIdleStyle == DPIdleStyleNotch12);
 }
 
+- (CGFloat)compactHeight {
+    // activity pills are 2pt taller than the idle notch in notch styles; same height in capsule style
+    if ([self isNotchStyle]) return self.prefIdleHeight + 2.0;
+    return self.prefIdleHeight;
+}
+
 - (CGFloat)compactActivityWidth {
-    if (self.prefIdleStyle == DPIdleStyleNotch13) return 200.0;
-    if (self.prefIdleStyle == DPIdleStyleNotch12) return 214.0;
-    CGFloat w = self.prefCompactWidth + 64.0;
-    if (w < 190.0) w = 190.0;
-    return w;
+    // base activity width for the default idle widths, scaled with the user's 半岛长度
+    if (self.prefIdleStyle == DPIdleStyleCapsule) {
+        return self.prefIdleWidth + 64.0;
+    }
+    CGFloat baseIdle = (self.prefIdleStyle == DPIdleStyleNotch12) ? 204.0 : 162.0;
+    CGFloat baseAct = (self.prefIdleStyle == DPIdleStyleNotch12) ? 214.0 : 200.0;
+    CGFloat scale = self.prefIdleWidth / baseIdle;
+    return round(baseAct * scale);
 }
 
 - (CGFloat)cornerRadiusForActivity:(DPActivity)activity expanded:(BOOL)expanded {
-    if (expanded) return 30.0;
-    if (activity == DPActivityNone) {
-        if ([self isNotchStyle]) return 16.0;
-        return DP_COMPACT_H / 2.0;
+    if (expanded) {
+        if (activity == DPActivityFlashlight) return 38.0;
+        return 30.0;
     }
-    return 17.0;
+    if (activity == DPActivityNone) {
+        return self.prefIdleHeight / 2.0;
+    }
+    return [self compactHeight] / 2.0;
 }
 
 - (CACornerMask)maskedCornersForActivity:(DPActivity)activity expanded:(BOOL)expanded {
-    // expanded is always notch-style (attached to the top edge, bottom corners rounded)
-    if (expanded) return kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    // expanded drawers are attached to the top edge (bottom corners rounded);
+    // floating capsule style keeps all four corners rounded
+    if (expanded) {
+        if (activity == DPActivityFlashlight && ![self isNotchStyle]) {
+            return kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
+        }
+        return kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    }
     if ([self isNotchStyle]) return kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
     return kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner;
 }
@@ -1142,6 +1231,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     CGFloat screenW = [self layoutWidth];
     if (screenW < 100.0) screenW = 375.0;
     if (expanded) {
+        if (activity == DPActivityFlashlight) {
+            // 手电筒：半岛从顶部向下伸长的竖向面板（居中，比全宽抽屉窄）
+            CGFloat pw = MIN(screenW - 72.0, 300.0);
+            if (pw < 200.0) pw = MAX(180.0, screenW - 40.0);
+            CGFloat ph = 152.0;
+            CGFloat py = [self isNotchStyle] ? 0.0 : DP_TOP_Y;
+            return CGRectMake((screenW - pw) / 2.0, py, pw, ph);
+        }
         // notch style: attached to the top edge, full width (covers status bar so time/signal/battery disappear)
         CGFloat h = 86.0;
         switch (activity) {
@@ -1154,23 +1251,28 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
         return CGRectMake(0.0, 0.0, screenW, h);
     }
     if (activity == DPActivityNone) {
-        if (self.prefIdleStyle == DPIdleStyleNotch13) {
-            return CGRectMake((screenW - 162.0) / 2.0, 0.0, 162.0, 32.0);
+        if (self.prefIdleStyle == DPIdleStyleNone) {
+            CGFloat w = self.prefIdleWidth;
+            return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, self.prefIdleHeight);
         }
-        if (self.prefIdleStyle == DPIdleStyleNotch12) {
-            return CGRectMake((screenW - 204.0) / 2.0, 0.0, 204.0, 33.0);
+        if ([self isNotchStyle]) {
+            CGFloat w = self.prefIdleWidth;
+            CGFloat h = self.prefIdleHeight;
+            return CGRectMake((screenW - w) / 2.0, 0.0, w, h);
         }
-        CGFloat w = self.prefCompactWidth;
-        return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, DP_COMPACT_H);
+        CGFloat w = self.prefIdleWidth;
+        CGFloat h = self.prefIdleHeight;
+        return CGRectMake((screenW - w) / 2.0, DP_TOP_Y, w, h);
     }
+    CGFloat ch = [self compactHeight];
     if (activity == DPActivityRinger) {
         // slightly enlarged pill (not expanded): bell on the left, state text on the right
-        CGFloat rw = 176.0;
+        CGFloat rw = dpClamp(self.prefIdleWidth + 14.0, 150.0, 240.0);
+        if (rw > screenW - 60.0) rw = screenW - 60.0;
         CGFloat ry = [self isNotchStyle] ? 0.0 : DP_TOP_Y;
-        return CGRectMake((screenW - rw) / 2.0, ry, rw, DP_COMPACT_H);
+        return CGRectMake((screenW - rw) / 2.0, ry, rw, ch);
     }
     CGFloat w = [self compactActivityWidth];
-    if ([self isNotchStyle] && w > 236.0) w = 236.0;
     NSInteger avail = MAX(0, (NSInteger)[self activeActivities].count - 1);
     NSInteger dots = MIN(self.splitCount, MIN(2, avail));
     if (dots > 0) {
@@ -1180,7 +1282,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     }
     if (w > screenW - 60.0) w = screenW - 60.0;
     CGFloat y = [self isNotchStyle] ? 0.0 : DP_TOP_Y;
-    return CGRectMake((screenW - w) / 2.0, y, w, DP_COMPACT_H);
+    return CGRectMake((screenW - w) / 2.0, y, w, ch);
 }
 
 - (NSString *)signatureForActivity:(DPActivity)activity {
@@ -1189,7 +1291,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     switch (activity) {
         case DPActivityNone:
             if (self.expanded) base = @"e-none";
-            else base = [NSString stringWithFormat:@"c-none-%d-%d", (int)self.prefCompactWidth, (int)self.prefIdleStyle];
+            else base = [NSString stringWithFormat:@"c-none-%d-%d-%d", (int)round(self.prefIdleWidth), (int)round(self.prefIdleHeight), (int)self.prefIdleStyle];
             break;
         case DPActivityMusic:
             base = [NSString stringWithFormat:@"%@-music-%lu-%@-%@-%d", m, (unsigned long)self.musicArtHash, self.musicTitle ?: @"", self.musicArtist ?: @"", (int)self.musicPlaying];
@@ -1219,7 +1321,12 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
             base = [NSString stringWithFormat:@"%@-ringer-%d", m, (int)self.ringerMuted];
             break;
     }
-    return [NSString stringWithFormat:@"%d|%d|%ld|%ld|%ld|%d|%d|%@", (int)self.prefIdleStyle, (int)self.activityHidden, (long)self.splitCount, (long)self.dotRightKind, (long)self.dotLeftKind, (int)self.deviceLocked, (int)self.lockAnimOpen, base];
+    return [NSString stringWithFormat:@"%d|%d|%d|%d|%d|%ld|%ld|%ld|%d|%d|%@|%@",
+            (int)self.prefIdleStyle, (int)round(self.prefIdleWidth), (int)round(self.prefIdleHeight),
+            (int)self.activityHidden, (int)self.prefCompactWidth,
+            (long)self.splitCount, (long)self.dotRightKind, (long)self.dotLeftKind,
+            (int)self.deviceLocked, (int)self.lockAnimOpen,
+            self.prefEqColor ?: @"", base];
 }
 
 // ---------------------------------------------------------------- render
@@ -1269,7 +1376,6 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     }
 
     BOOL pop = changed && !self.expanded && wasIdle && (act != DPActivityNone) && !hidden;
-    if (pop) self.island.transform = CGAffineTransformMakeScale(0.92, 0.92);
 
     BOOL showDots = (!hidden && !self.expanded && act != DPActivityNone && act != DPActivityNotification);
     CGRect rDotFrame = CGRectMake(CGRectGetMaxX(f) + 4.0, f.origin.y + (f.size.height - 30.0) / 2.0, 30.0, 30.0);
@@ -1292,11 +1398,13 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     void (^apply)(void) = ^{
         self.island.hidden = hidden;
         if (!hidden) {
+            // Never assign a frame while the view carries a non-identity transform
+            // (UIKit would derive the wrong bounds and the island ends up resized / offset).
+            self.island.transform = CGAffineTransformIdentity;
             self.island.frame = f;
             self.island.layer.cornerRadius = [self cornerRadiusForActivity:act expanded:self.expanded];
             self.island.layer.maskedCorners = [self maskedCornersForActivity:act expanded:self.expanded];
         }
-        if (pop) self.island.transform = CGAffineTransformIdentity;
         if (changed) {
             for (UIView *v in self.island.subviews) v.alpha = 1.0;
         }
@@ -1318,9 +1426,29 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 
     if (animated) {
         [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:0.84 initialSpringVelocity:0.45 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
+        if (pop && !hidden) {
+            // presentation-only pop: animates the layer's scale, the model frame stays untouched
+            [self playIslandScaleBounceFrom:0.92 peak:1.045 settle:0.985 duration:0.52];
+        }
     } else {
         apply();
     }
+}
+
+// Layer-only bounce. Never touches island.frame / island.transform (model values stay put),
+// so it can never fight with layout updates from renderAnimated:.
+- (void)playIslandScaleBounceFrom:(CGFloat)from peak:(CGFloat)peak settle:(CGFloat)settle duration:(NSTimeInterval)duration {
+    if (!self.island || self.island.hidden) return;
+    CAKeyframeAnimation *a = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    a.values = @[@(from), @(peak), @(settle), @(1.0)];
+    a.keyTimes = @[@0.0, @0.40, @0.74, @1.0];
+    a.timingFunctions = @[[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut],
+                          [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut],
+                          [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+    a.duration = duration;
+    a.fillMode = kCAFillModeBackwards;
+    [self.island.layer removeAnimationForKey:@"dpBounce"];
+    [self.island.layer addAnimation:a forKey:@"dpBounce"];
 }
 
 - (void)rebuildContentForActivity:(DPActivity)activity finalFrame:(CGRect)f {
@@ -1332,6 +1460,7 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.battView = nil;
     self.levelTrack = nil;
     self.levelFill = nil;
+    self.levelKnob = nil;
     self.lyricsLabel = nil;
     CGFloat w = f.size.width, h = f.size.height;
     if (!self.expanded) {
@@ -1387,12 +1516,14 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 - (void)buildCompactEmptyWidth:(CGFloat)w height:(CGFloat)h {
     // pure black idle shape — no camera / speaker decorations; only a padlock on the lock screen
     if (self.deviceLocked || self.lockAnimOpen) {
-        // padlock sits on the LEFT side of the notch, fully visible
-        CGFloat ls = 15.0, lh = 18.0;
-        DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake(20.0, (h - lh) / 2.0, ls, lh)];
+        // padlock sits on the LEFT side of the notch, fully visible (shackle + body)
+        CGFloat lh = MIN(20.0, h - 8.0);
+        if (lh < 12.0) lh = 12.0;
+        CGFloat ls = round(lh * 0.8);
+        DPGlyphView *lock = [[DPGlyphView alloc] initWithFrame:CGRectMake(20.0, round((h - lh) / 2.0), ls, lh)];
         lock.backgroundColor = [UIColor clearColor];
         lock.glyph = self.deviceLocked ? DPGlyphLockClosed : DPGlyphLockOpen;
-        lock.tint = [UIColor colorWithWhite:0.94 alpha:1.0];
+        lock.tint = [UIColor colorWithWhite:0.96 alpha:1.0];
         [self.island addSubview:lock];
     }
 }
@@ -1725,45 +1856,85 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
 }
 
 - (void)buildExpandedFlashlightWidth:(CGFloat)w height:(CGFloat)h {
+    // 手电筒面板：半岛向下伸长，顶部为图标/标题/百分比，中间为可拖动的亮度滑条
     UIColor *yellow = [UIColor colorWithRed:1.0 green:0.84 blue:0.04 alpha:1.0];
-    UILabel *title = dpLabel([UIFont systemFontOfSize:18.0 weight:UIFontWeightBold], [UIColor whiteColor]);
-    title.frame = CGRectMake(18.0, 14.0, 200.0, 24.0);
+    UIView *badge = [[UIView alloc] initWithFrame:CGRectMake(22.0, 22.0, 38.0, 38.0)];
+    badge.backgroundColor = [UIColor colorWithRed:0.24 green:0.20 blue:0.05 alpha:1.0];
+    badge.layer.cornerRadius = 19.0;
+    [self.island addSubview:badge];
+    DPGlyphView *icon = [[DPGlyphView alloc] initWithFrame:CGRectMake(8.0, 8.0, 22.0, 22.0)];
+    icon.glyph = DPGlyphTorch;
+    icon.tint = yellow;
+    icon.backgroundColor = [UIColor clearColor];
+    [badge addSubview:icon];
+
+    UILabel *title = dpLabel([UIFont systemFontOfSize:17.0 weight:UIFontWeightBold], [UIColor whiteColor]);
+    title.frame = CGRectMake(70.0, 21.0, w - 70.0 - 92.0, 22.0);
     title.text = @"手电筒";
     [self.island addSubview:title];
 
-    UILabel *pct = dpLabel(dpMono(26.0, UIFontWeightBold), yellow);
+    UILabel *sub = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], dpGrayText());
+    sub.frame = CGRectMake(70.0, 43.0, w - 70.0 - 88.0, 16.0);
+    sub.text = @"已开启 · 拖动调亮度";
+    [self.island addSubview:sub];
+
+    UILabel *pct = dpLabel(dpMono(27.0, UIFontWeightBold), yellow);
     pct.textAlignment = NSTextAlignmentRight;
-    pct.frame = CGRectMake(w - 132.0, 10.0, 114.0, 32.0);
+    pct.frame = CGRectMake(w - 96.0, 20.0, 74.0, 34.0);
     pct.text = [NSString stringWithFormat:@"%d%%", (int)roundf(MAX(0.0, MIN(1.0, self.torchLevel)) * 100.0)];
     [self.island addSubview:pct];
     self.tickLabel = pct;
 
-    UILabel *hint = dpLabel([UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium], dpGrayText());
-    hint.frame = CGRectMake(18.0, 42.0, w - 36.0, 16.0);
-    hint.text = @"在刘海上左右或上下拖动，调节亮度";
-    [self.island addSubview:hint];
-
-    CGFloat trackW = w - 36.0;
-    UIView *track = [[UIView alloc] initWithFrame:CGRectMake(18.0, 64.0, trackW, 12.0)];
-    track.backgroundColor = dpFill();
-    track.layer.cornerRadius = 6.0;
+    CGFloat trackW = w - 44.0;
+    CGFloat trackH = 20.0;
+    UIView *track = [[UIView alloc] initWithFrame:CGRectMake(22.0, 86.0, trackW, trackH)];
+    track.backgroundColor = [UIColor colorWithRed:0.10 green:0.10 blue:0.11 alpha:1.0];
+    track.layer.cornerRadius = trackH / 2.0;
+    track.clipsToBounds = YES;
     [self.island addSubview:track];
     self.levelTrack = track;
-    CGFloat lv = MAX(0.05, MIN(1.0, self.torchLevel));
-    UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(2.0, 2.0, MAX(6.0, (trackW - 4.0) * lv), 8.0)];
+
+    UIView *fill = [[UIView alloc] initWithFrame:CGRectMake(3.0, 3.0, 20.0, trackH - 6.0)];
     fill.backgroundColor = yellow;
-    fill.layer.cornerRadius = 4.0;
+    fill.layer.cornerRadius = (trackH - 6.0) / 2.0;
     [track addSubview:fill];
     self.levelFill = fill;
+
+    UIView *knob = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 26.0, 26.0)];
+    knob.backgroundColor = [UIColor whiteColor];
+    knob.layer.cornerRadius = 13.0;
+    knob.layer.borderWidth = 3.0;
+    knob.layer.borderColor = yellow.CGColor;
+    knob.layer.shadowColor = yellow.CGColor;
+    knob.layer.shadowOpacity = 0.55;
+    knob.layer.shadowRadius = 5.0;
+    knob.layer.shadowOffset = CGSizeZero;
+    [self.island addSubview:knob];
+    self.levelKnob = knob;
+
+    UILabel *hint = dpLabel([UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium], [UIColor colorWithWhite:0.52 alpha:1.0]);
+    hint.textAlignment = NSTextAlignmentCenter;
+    hint.frame = CGRectMake(16.0, h - 34.0, w - 32.0, 18.0);
+    hint.text = @"在半岛上左右或上下拖动，调节亮度";
+    [self.island addSubview:hint];
+
+    [self updateTorchBar];
 }
 
 - (void)updateTorchBar {
     if (!self.levelTrack || !self.levelFill) return;
-    CGFloat trackW = self.levelTrack.bounds.size.width - 4.0;
+    CGFloat trackW = self.levelTrack.bounds.size.width;
+    CGFloat trackH = self.levelTrack.bounds.size.height;
     CGFloat lv = MAX(0.05, MIN(1.0, self.torchLevel));
+    CGFloat knobCX = 13.0 + (trackW - 26.0) * lv;
     CGRect fr = self.levelFill.frame;
-    fr.size.width = MAX(6.0, trackW * lv);
+    fr.size.width = MAX(8.0, knobCX - 3.0);
     self.levelFill.frame = fr;
+    if (self.levelKnob) {
+        CGFloat kcx = [self.levelTrack convertPoint:CGPointMake(knobCX, trackH / 2.0) toView:self.island].x;
+        CGFloat kcy = [self.levelTrack convertPoint:CGPointMake(knobCX, trackH / 2.0) toView:self.island].y;
+        self.levelKnob.center = CGPointMake(kcx, kcy);
+    }
     NSString *s = [NSString stringWithFormat:@"%d%%", (int)roundf(lv * 100.0)];
     if (self.tickLabel && ![self.tickLabel.text isEqualToString:s]) self.tickLabel.text = s;
 }
@@ -1917,32 +2088,26 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     [self renderAnimated:YES];
 }
 
-// 空闲时轻点：稍微变大弹一下（不展开面板；只向下/左右各扩几 pt，保持贴顶，不漏出缝隙）
+// 空闲时轻点：稍微变大弹一下（图层缩放弹簧，不展开面板、不改动 frame，避免与布局动画打架）
 - (void)playIdleBounce {
     if (!self.island || self.island.hidden) return;
     self.expandTime = [NSDate timeIntervalSinceReferenceDate];
-    CGRect base = self.island.frame;
-    CGRect big = CGRectMake(base.origin.x - 4.0, base.origin.y, base.size.width + 8.0, base.size.height + 2.5);
-    [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self.island.frame = big;
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.40 delay:0 usingSpringWithDamping:0.66 initialSpringVelocity:0.7 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-            self.island.frame = base;
-        } completion:nil];
-    }];
+    [self playIslandScaleBounceFrom:1.0 peak:1.065 settle:0.985 duration:0.52];
 }
 
-// 长按：展开活动详情；空闲长按 → 展开快速计时面板
+// 长按：有活动时展开该活动详情；空闲长按不再弹出计时面板（只给一个轻微回弹反馈）
 - (void)onIslandLongPress:(UILongPressGestureRecognizer *)recognizer {
     if (recognizer.state != UIGestureRecognizerStateBegan) return;
     if (!self.prefEnabled) return;
-    self.activityHidden = NO;
-    if (!self.expanded) {
-        DPActivity prim = [self currentActivity];
-        if (prim == DPActivityRinger) prim = DPActivityNone; // ringer pill never expands
-        self.expanded = YES;
-        self.expandedActivity = prim;
+    if (self.expanded) return;
+    DPActivity prim = [self currentActivity];
+    if (prim == DPActivityNone || prim == DPActivityRinger || prim == DPActivityNotification) {
+        if (prim == DPActivityNone) [self playIdleBounce];
+        return;
     }
+    self.activityHidden = NO;
+    self.expanded = YES;
+    self.expandedActivity = prim;
     self.expandTime = [NSDate timeIntervalSinceReferenceDate];
     [self renderAnimated:YES];
 }
@@ -2117,14 +2282,8 @@ static void dpDarwinNotify(CFNotificationCenterRef center, void *observer, CFNot
     self.flyInUntil = [NSDate timeIntervalSinceReferenceDate] + 1.0;
     self.needsRender = YES;
     [self renderAnimated:YES];
-    self.island.transform = CGAffineTransformMakeScale(0.84, 0.84);
-    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self.island.transform = CGAffineTransformMakeScale(1.09, 1.12);
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.50 delay:0 usingSpringWithDamping:0.60 initialSpringVelocity:0.9 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-            self.island.transform = CGAffineTransformIdentity;
-        } completion:nil];
-    }];
+    // 纯图层缩放弹入：不改 model transform，后续任何 frame 更新都不会被缩水
+    [self playIslandScaleBounceFrom:0.84 peak:1.10 settle:0.975 duration:0.78];
 }
 
 // ---------------------------------------------------------------- media
@@ -2855,13 +3014,17 @@ static NSArray *dpParseLRC(NSString *lrc) {
             if (self.torchOn) return;
             self.torchOn = YES;
             self.torchDragging = NO;
-            self.torchLevel = [self fractionForTorchLevel:[self currentFlashlightLevel]];
+            if (self.torchLevel <= 0.01) {
+                self.torchLevel = [self fractionForTorchLevel:[self currentFlashlightLevel]];
+            }
+            if (self.torchLevel <= 0.01) self.torchLevel = 1.0;
             if (!self.prefFlashlight) {
                 self.needsRender = YES;
                 return;
             }
             self.activityHidden = NO;
             if (!(self.expanded && self.expandedActivity == DPActivityCall)) {
+                // 打开手电筒：半岛向下伸长成手电筒亮度面板
                 self.expanded = YES;
                 self.expandedActivity = DPActivityFlashlight;
             }
@@ -2872,6 +3035,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
             if (!self.torchOn) return;
             self.torchOn = NO;
             self.torchDragging = NO;
+            self.torchLevel = 0.0;
             if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
                 self.expanded = NO;
                 self.expandedActivity = DPActivityNone;
@@ -2899,10 +3063,44 @@ static NSArray *dpParseLRC(NSString *lrc) {
     else dispatch_async(dispatch_get_main_queue(), work);
 }
 
-- (void)applyTorchLevel:(CGFloat)level {
-    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - self.lastTorchApply < 0.07) return;
-    self.lastTorchApply = now;
+- (AVCaptureDevice *)torchDevice {
+    if (!_torchDevice) {
+        @try {
+            _torchDevice = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+        } @catch (NSException *exception) {
+            _torchDevice = nil;
+        }
+    }
+    return _torchDevice;
+}
+
+// Continuous torch brightness through AVCaptureDevice (works while SpringBoard's flashlight is on)
+- (BOOL)applyTorchViaCapture:(CGFloat)level {
+    AVCaptureDevice *dev = [self torchDevice];
+    if (!dev || ![dev hasTorch] || ![dev isTorchAvailable]) return NO;
+    NSError *err = nil;
+    if (![dev lockForConfiguration:&err]) return NO;
+    BOOL ok = NO;
+    @try {
+        if (level <= 0.01) {
+            if (dev.torchActive) [dev setTorchMode:AVCaptureTorchModeOff];
+            ok = YES;
+        } else {
+            float lv = (float)MAX(0.03, MIN(1.0, level));
+            ok = [dev setTorchModeOnWithLevel:lv error:&err];
+            if (!ok) ok = [dev setTorchModeOnWithLevel:AVCaptureMaxAvailableTorchLevel error:&err];
+        }
+    } @catch (NSException *exception) {
+        ok = NO;
+    }
+    @try {
+        [dev unlockForConfiguration];
+    } @catch (NSException *exception) {
+    }
+    return ok;
+}
+
+- (void)applyTorchViaSystemLevel:(CGFloat)level {
     unsigned long long target = [self torchLevelForFraction:level];
     @try {
         Class c = NSClassFromString(@"SBUIFlashlightController");
@@ -2916,8 +3114,72 @@ static NSArray *dpParseLRC(NSString *lrc) {
         }
     } @catch (NSException *exception) {
     }
-    self.torchLevel = [self fractionForTorchLevel:target];
+}
+
+- (void)applyTorchLevel:(CGFloat)level {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - self.lastTorchApply < 0.06) return;
+    self.lastTorchApply = now;
+    level = MAX(0.05, MIN(1.0, level));
+    BOOL ok = [self applyTorchViaCapture:level];
+    if (!ok) [self applyTorchViaSystemLevel:level];
+    self.torchLevel = level;
     [self updateTorchBar];
+}
+
+// 轮询手电筒状态：不依赖 hook 是否命中，锁屏按钮 / 控制中心 / 任何入口打开都能检测到
+- (void)pollTorchState {
+    if (!self.prefEnabled) return;
+    BOOL on = NO, have = NO;
+    CGFloat frac = self.torchLevel;
+    @try {
+        Class c = NSClassFromString(@"SBUIFlashlightController");
+        SEL sh = sel_registerName("sharedInstance");
+        if (c && [c respondsToSelector:sh]) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
+            SEL sOn = sel_registerName("isOn");
+            SEL sLv = sel_registerName("level");
+            if (inst && [inst respondsToSelector:sOn]) {
+                on = ((BOOL (*)(id, SEL))objc_msgSend)(inst, sOn);
+                have = YES;
+                if (on && [inst respondsToSelector:sLv]) {
+                    unsigned long long l = ((unsigned long long (*)(id, SEL))objc_msgSend)(inst, sLv);
+                    frac = [self fractionForTorchLevel:l];
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    @try {
+        AVCaptureDevice *dev = [self torchDevice];
+        if (dev && [dev hasTorch]) {
+            BOOL active = dev.torchActive;
+            if (active) {
+                on = YES;
+                have = YES;
+                float tl = dev.torchLevel;
+                if (tl > 0.0f) frac = MAX(0.05, MIN(1.0, (CGFloat)tl));
+            } else if (!have) {
+                on = NO;
+                have = YES;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    if (!have) return;
+    if (on != self.torchOn) {
+        if (on) self.torchLevel = MAX(0.05, MIN(1.0, frac));
+        [self handleTorchPowerChanged:on];
+        return;
+    }
+    if (on && !self.torchDragging && fabs(frac - self.torchLevel) > 0.06) {
+        self.torchLevel = MAX(0.05, MIN(1.0, frac));
+        if (self.expanded && self.expandedActivity == DPActivityFlashlight) {
+            [self updateTorchBar];
+        } else {
+            self.needsRender = YES;
+        }
+    }
 }
 
 - (BOOL)readRingerMutedState:(BOOL *)outMuted {
@@ -3145,7 +3407,38 @@ static NSArray *dpParseLRC(NSString *lrc) {
     else dispatch_async(dispatch_get_main_queue(), work);
 }
 
-// ---------------------------------------------------------------- Siri marquee edge glow (iOS 18 style)
+// ---------------------------------------------------------------- Siri glow (iOS 18 style 跑马灯)
+// 8 个彩色径向光团沿屏幕四周圆角路径流动（彼此速度/相位/呼吸略有差异），
+// 叠加三层旋转的 conic 渐变亮边（清晰亮线 + 内层柔光 + 外层泛光），
+// 全部是纯 CoreAnimation 图层动画，模型 frame 不变，耗用 GPU 合成。
+static NSArray *dpSiriPalette(void) {
+    static NSArray *arr = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        arr = @[
+            [UIColor colorWithRed:0.16 green:0.84 blue:1.00 alpha:1.0], // 青
+            [UIColor colorWithRed:0.22 green:0.46 blue:1.00 alpha:1.0], // 蓝
+            [UIColor colorWithRed:0.50 green:0.34 blue:1.00 alpha:1.0], // 靛
+            [UIColor colorWithRed:0.82 green:0.30 blue:1.00 alpha:1.0], // 紫
+            [UIColor colorWithRed:1.00 green:0.26 blue:0.62 alpha:1.0], // 粉
+            [UIColor colorWithRed:1.00 green:0.42 blue:0.34 alpha:1.0], // 珊瑚
+            [UIColor colorWithRed:1.00 green:0.68 blue:0.24 alpha:1.0], // 琥珀
+            [UIColor colorWithRed:0.24 green:0.95 blue:0.80 alpha:1.0], // 薄荷
+        ];
+    });
+    return arr;
+}
+
+static UIColor *dpLighten(UIColor *c, CGFloat amount) {
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    if (![c getRed:&r green:&g blue:&b alpha:&a]) return c;
+    return [UIColor colorWithRed:r + (1.0 - r) * amount green:g + (1.0 - g) * amount blue:b + (1.0 - b) * amount alpha:a];
+}
+
+- (UIBezierPath *)siriEdgePathInBounds:(CGRect)b inset:(CGFloat)inset radius:(CGFloat)radius {
+    return [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, inset, inset) cornerRadius:radius];
+}
+
 - (void)setupSiriGlow {
     if (self.siriGlow || !self.stage) return;
     UIView *g = [[UIView alloc] initWithFrame:self.stage.bounds];
@@ -3153,27 +3446,108 @@ static NSArray *dpParseLRC(NSString *lrc) {
     g.userInteractionEnabled = NO;
     g.hidden = YES;
     g.alpha = 0.0;
-
-    CAShapeLayer *mask = [CAShapeLayer layer];
-    mask.fillRule = kCAFillRuleEvenOdd;
-    g.layer.mask = mask;
-
-    CAGradientLayer *gl = [CAGradientLayer layer];
-    gl.type = @"conic";
-    gl.startPoint = CGPointMake(0.5, 0.5);
-    gl.endPoint = CGPointMake(0.5, 0.0);
-    gl.colors = @[(id)[UIColor colorWithRed:0.35 green:0.85 blue:1.00 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.35 green:0.45 blue:1.00 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.72 green:0.35 blue:1.00 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:1.00 green:0.35 blue:0.75 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:1.00 green:0.60 blue:0.40 alpha:1.0].CGColor,
-                  (id)[UIColor colorWithRed:0.35 green:0.85 blue:1.00 alpha:1.0].CGColor];
-    gl.locations = @[@0.0, @0.2, @0.4, @0.6, @0.8, @1.0];
-    [g.layer addSublayer:gl];
-    self.siriGradient = gl;
     self.siriGlow = g;
     [self.stage insertSubview:g atIndex:0];
-    [self layoutSiriGlow];
+    [self buildSiriGlowLayers];
+}
+
+- (void)buildSiriGlowLayers {
+    UIView *g = self.siriGlow;
+    if (!g || !self.stage) return;
+    CGRect b = self.stage.bounds;
+    if (b.size.width < 50.0 || b.size.height < 50.0) return;
+    g.frame = b;
+    [g.layer removeAllAnimations];
+    [g.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)];
+    self.siriRim = nil;
+    self.siriRimGlow = nil;
+    self.siriRimGlowOuter = nil;
+    self.siriBlobs = [NSMutableArray array];
+
+    BOOL portrait = (b.size.height >= b.size.width);
+    CGFloat minSide = MIN(b.size.width, b.size.height);
+    CGFloat cornerR = portrait ? 46.0 : 34.0;
+    NSArray *palette = dpSiriPalette();
+    NSUInteger n = palette.count;
+
+    // 1) 外层泛光（最底下）
+    CAGradientLayer *glowOuter = [CAGradientLayer layer];
+    glowOuter.type = kCAGradientLayerConic;
+    glowOuter.frame = b;
+    glowOuter.startPoint = CGPointMake(0.5, 0.5);
+    glowOuter.endPoint = CGPointMake(0.5, 0.0);
+    NSMutableArray *loopColors = [NSMutableArray array];
+    for (UIColor *c in palette) [loopColors addObject:(id)[c colorWithAlphaComponent:0.85].CGColor];
+    [loopColors addObject:(id)[(UIColor *)palette[0] colorWithAlphaComponent:0.85].CGColor];
+    glowOuter.colors = loopColors;
+    CAShapeLayer *maskOuter = [CAShapeLayer layer];
+    maskOuter.frame = b;
+    maskOuter.path = [self siriEdgePathInBounds:b inset:10.0 radius:MAX(8.0, cornerR - 8.0)].CGPath;
+    maskOuter.fillColor = [UIColor clearColor].CGColor;
+    maskOuter.strokeColor = [UIColor whiteColor].CGColor;
+    maskOuter.lineWidth = 34.0;
+    glowOuter.mask = maskOuter;
+    glowOuter.opacity = 0.26;
+    [g.layer addSublayer:glowOuter];
+    self.siriRimGlowOuter = glowOuter;
+
+    // 2) 内层柔光
+    CAGradientLayer *glowInner = [CAGradientLayer layer];
+    glowInner.type = kCAGradientLayerConic;
+    glowInner.frame = b;
+    glowInner.startPoint = CGPointMake(0.5, 0.5);
+    glowInner.endPoint = CGPointMake(0.5, 0.0);
+    glowInner.colors = loopColors;
+    CAShapeLayer *maskInner = [CAShapeLayer layer];
+    maskInner.frame = b;
+    maskInner.path = [self siriEdgePathInBounds:b inset:6.0 radius:MAX(10.0, cornerR - 4.0)].CGPath;
+    maskInner.fillColor = [UIColor clearColor].CGColor;
+    maskInner.strokeColor = [UIColor whiteColor].CGColor;
+    maskInner.lineWidth = 16.0;
+    glowInner.mask = maskInner;
+    glowInner.opacity = 0.55;
+    [g.layer addSublayer:glowInner];
+    self.siriRimGlow = glowInner;
+
+    // 3) 清晰旋转亮线（跑马灯）
+    CAGradientLayer *rim = [CAGradientLayer layer];
+    rim.type = kCAGradientLayerConic;
+    rim.frame = b;
+    rim.startPoint = CGPointMake(0.5, 0.5);
+    rim.endPoint = CGPointMake(0.5, 0.0);
+    rim.colors = loopColors;
+    CAShapeLayer *maskRim = [CAShapeLayer layer];
+    maskRim.frame = b;
+    maskRim.path = [self siriEdgePathInBounds:b inset:3.0 radius:MAX(12.0, cornerR - 1.0)].CGPath;
+    maskRim.fillColor = [UIColor clearColor].CGColor;
+    maskRim.strokeColor = [UIColor whiteColor].CGColor;
+    maskRim.lineWidth = 3.4;
+    maskRim.lineCap = kCALineCapRound;
+    rim.mask = maskRim;
+    [g.layer addSublayer:rim];
+    self.siriRim = rim;
+
+    // 4) 流动光团
+    CGFloat blobD = dpClamp(minSide * 0.50, 150.0, 240.0);
+    for (NSUInteger i = 0; i < n; i++) {
+        UIColor *c = palette[i];
+        UIColor *hot = dpLighten(c, 0.42);
+        CAGradientLayer *blob = [CAGradientLayer layer];
+        blob.type = kCAGradientLayerRadial;
+        blob.bounds = CGRectMake(0.0, 0.0, blobD, blobD);
+        blob.position = CGPointMake(b.size.width / 2.0, b.size.height / 2.0);
+        blob.startPoint = CGPointMake(0.5, 0.5);
+        blob.endPoint = CGPointMake(1.0, 0.5);
+        blob.colors = @[(id)[hot colorWithAlphaComponent:0.92].CGColor,
+                        (id)[c colorWithAlphaComponent:0.78].CGColor,
+                        (id)[c colorWithAlphaComponent:0.30].CGColor,
+                        (id)[c colorWithAlphaComponent:0.0].CGColor];
+        blob.locations = @[@0.0, @0.28, @0.62, @1.0];
+        blob.opacity = 1.0;
+        [g.layer insertSublayer:blob atIndex:0];
+        [self.siriBlobs addObject:blob];
+    }
+    if (self.siriActive) [self startSiriGlowAnimations];
 }
 
 - (void)layoutSiriGlow {
@@ -3181,39 +3555,88 @@ static NSArray *dpParseLRC(NSString *lrc) {
     if (!g || !self.stage) return;
     CGRect b = self.stage.bounds;
     if (b.size.width < 50.0 || b.size.height < 50.0) return;
-    g.frame = b;
-    self.siriGradient.frame = b;
-    CAShapeLayer *mask = (CAShapeLayer *)g.layer.mask;
-    if ([mask isKindOfClass:[CAShapeLayer class]]) {
-        mask.frame = b;
-        UIBezierPath *outer = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:30.0];
-        UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(b, 11.0, 11.0) cornerRadius:22.0];
-        [outer appendPath:inner];
-        mask.path = outer.CGPath;
-    }
+    [self buildSiriGlowLayers];
 }
 
 - (void)startSiriGlowAnimations {
-    CAGradientLayer *gl = self.siriGradient;
-    if (!gl) return;
-    [gl removeAnimationForKey:@"dpSiriSpin"];
-    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-    spin.fromValue = @0.0;
-    spin.toValue = @(M_PI * 2.0);
-    spin.duration = 2.6;
-    spin.repeatCount = HUGE_VALF;
-    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [gl addAnimation:spin forKey:@"dpSiriSpin"];
+    UIView *g = self.siriGlow;
+    if (!g) return;
+    CGRect b = self.stage ? self.stage.bounds : g.bounds;
+    if (b.size.width < 50.0 || b.size.height < 50.0) return;
+    BOOL portrait = (b.size.height >= b.size.width);
+    CGFloat cornerR = portrait ? 46.0 : 34.0;
+    UIBezierPath *edge = [self siriEdgePathInBounds:b inset:5.0 radius:MAX(10.0, cornerR - 2.0)];
 
-    [self.siriGlow.layer removeAnimationForKey:@"dpSiriPulse"];
-    CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    pulse.fromValue = @0.72;
-    pulse.toValue = @1.0;
-    pulse.duration = 0.9;
-    pulse.autoreverses = YES;
-    pulse.repeatCount = HUGE_VALF;
-    pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    [self.siriGlow.layer addAnimation:pulse forKey:@"dpSiriPulse"];
+    NSArray *blobs = [self.siriBlobs copy];
+    NSUInteger n = blobs.count;
+    for (NSUInteger i = 0; i < n; i++) {
+        CAGradientLayer *blob = blobs[i];
+        if (![blob isKindOfClass:[CAGradientLayer class]]) continue;
+        [blob removeAllAnimations];
+
+        // 沿屏幕四周流动：速度略有差异，间距会自然变化
+        CGFloat dur = 4.9 + 0.42 * (CGFloat)(i % 3);
+        CAKeyframeAnimation *move = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+        move.path = edge.CGPath;
+        move.calculationMode = kCAAnimationPaced;
+        move.duration = dur;
+        move.repeatCount = HUGE_VALF;
+        move.timeOffset = dur * ((CGFloat)i / (CGFloat)MAX((NSUInteger)1, n));
+        move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        [blob addAnimation:move forKey:@"dpSiriMove"];
+
+        // 呼吸缩放
+        CAKeyframeAnimation *scale = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+        scale.values = @[@0.84, @1.12, @0.92, @1.16, @0.84];
+        scale.keyTimes = @[@0.0, @0.28, @0.52, @0.78, @1.0];
+        scale.duration = 1.55 + 0.21 * (CGFloat)(i % 4);
+        scale.repeatCount = HUGE_VALF;
+        scale.timeOffset = 0.23 * (CGFloat)i;
+        scale.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [blob addAnimation:scale forKey:@"dpSiriScale"];
+
+        // 呼吸明暗
+        CAKeyframeAnimation *alpha = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+        alpha.values = @[@0.70, @1.0, @0.76, @0.96, @0.70];
+        alpha.keyTimes = @[@0.0, @0.25, @0.5, @0.76, @1.0];
+        alpha.duration = 1.25 + 0.19 * (CGFloat)(i % 3);
+        alpha.repeatCount = HUGE_VALF;
+        alpha.timeOffset = 0.31 * (CGFloat)i;
+        alpha.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [blob addAnimation:alpha forKey:@"dpSiriAlpha"];
+    }
+
+    void (^spin)(CAGradientLayer *, CGFloat, NSTimeInterval, NSString *) = ^(CAGradientLayer *layer, CGFloat dir, NSTimeInterval dur, NSString *key) {
+        if (!layer) return;
+        [layer removeAnimationForKey:key];
+        CABasicAnimation *s = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        s.fromValue = @0.0;
+        s.toValue = @(dir * M_PI * 2.0);
+        s.duration = dur;
+        s.repeatCount = HUGE_VALF;
+        s.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+        [layer addAnimation:s forKey:key];
+    };
+    spin(self.siriRim, 1.0, 3.1, @"dpSiriRimSpin");
+    spin(self.siriRimGlow, -1.0, 5.4, @"dpSiriRimGlowSpin");
+    spin(self.siriRimGlowOuter, 1.0, 8.6, @"dpSiriRimOuterSpin");
+
+    // 亮边呼吸
+    void (^breathe)(CAGradientLayer *, float, float, NSTimeInterval, NSString *) = ^(CAGradientLayer *layer, float lo, float hi, NSTimeInterval dur, NSString *key) {
+        if (!layer) return;
+        [layer removeAnimationForKey:key];
+        CABasicAnimation *p = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        p.fromValue = @(lo);
+        p.toValue = @(hi);
+        p.duration = dur;
+        p.autoreverses = YES;
+        p.repeatCount = HUGE_VALF;
+        p.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [layer addAnimation:p forKey:key];
+    };
+    breathe(self.siriRim, 0.80, 1.0, 0.85, @"dpSiriRimBreathe");
+    breathe(self.siriRimGlow, 0.40, 0.68, 1.10, @"dpSiriRimGlowBreathe");
+    breathe(self.siriRimGlowOuter, 0.16, 0.32, 1.40, @"dpSiriRimOuterBreathe");
 }
 
 - (void)handleSiriActiveChanged:(BOOL)active {
@@ -3224,19 +3647,23 @@ static NSArray *dpParseLRC(NSString *lrc) {
         UIView *g = self.siriGlow;
         if (!g) return;
         if (want) {
+            if (!self.siriBlobs) [self buildSiriGlowLayers];
             g.hidden = NO;
             [self startSiriGlowAnimations];
-            [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+            g.transform = CGAffineTransformMakeScale(1.03, 1.03);
+            [UIView animateWithDuration:0.46 delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0.5 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
                 g.alpha = 1.0;
+                g.transform = CGAffineTransformIdentity;
             } completion:nil];
         } else {
-            [UIView animateWithDuration:0.35 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction animations:^{
+            [UIView animateWithDuration:0.45 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
                 g.alpha = 0.0;
+                g.transform = CGAffineTransformMakeScale(1.02, 1.02);
             } completion:^(BOOL finished) {
                 if (!self.siriActive) {
                     g.hidden = YES;
-                    [self.siriGradient removeAllAnimations];
-                    [self.siriGlow.layer removeAllAnimations];
+                    g.transform = CGAffineTransformIdentity;
+                    for (CALayer *l in g.layer.sublayers) [l removeAllAnimations];
                 }
             }];
         }
@@ -3254,7 +3681,20 @@ static NSArray *dpParseLRC(NSString *lrc) {
     @try {
         Class c = NSClassFromString(@"SBAssistantController");
         SEL s = sel_registerName("isAssistantVisible");
-        if (c && [c respondsToSelector:s]) active = ((BOOL (*)(id, SEL))objc_msgSend)((id)c, s);
+        if (c) {
+            if ([c respondsToSelector:s]) {
+                active = ((BOOL (*)(id, SEL))objc_msgSend)((id)c, s);
+            }
+            if (!active) {
+                SEL sh = sel_registerName("sharedInstance");
+                if ([c respondsToSelector:sh]) {
+                    id inst = ((id (*)(id, SEL))objc_msgSend)((id)c, sh);
+                    if (inst && [inst respondsToSelector:s]) {
+                        active = ((BOOL (*)(id, SEL))objc_msgSend)(inst, s);
+                    }
+                }
+            }
+        }
     } @catch (NSException *exception) {
         active = NO;
     }
@@ -3263,15 +3703,7 @@ static NSArray *dpParseLRC(NSString *lrc) {
 
 - (void)pulseIslandSmall {
     if (!self.island || self.island.hidden) return;
-    CGRect base = self.island.frame;
-    CGRect big = CGRectMake(base.origin.x - 3.0, base.origin.y, base.size.width + 6.0, base.size.height + 2.0);
-    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-        self.island.frame = big;
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.36 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-            self.island.frame = base;
-        } completion:nil];
-    }];
+    [self playIslandScaleBounceFrom:1.0 peak:1.05 settle:0.99 duration:0.46];
 }
 
 // ---------------------------------------------------------------- battery
@@ -3370,10 +3802,14 @@ static NSArray *dpParseLRC(NSString *lrc) {
 // ---------------------------------------------------------------- ticker
 - (void)onTick {
     self.tickCount++;
+    if (self.started) {
+        // 手电筒 / Siri 每个 tick（0.3s）轮询一次，响应更快且不依赖 hook 命中
+        [self pollTorchState];
+        [self pollSiriState];
+    }
     if ((self.tickCount % 2) == 0) {
         [self pollScreenRecording];
         [self pollTorchAndRinger];
-        [self pollSiriState];
     }
     if ((self.tickCount % 10) == 0) {
         [self loadPrefs];
@@ -3407,7 +3843,8 @@ static NSArray *dpParseLRC(NSString *lrc) {
             }
             self.needsRender = YES;
         }
-        if (self.expanded && self.prefAutoCollapse > 0.0) {
+        if (self.expanded && self.prefAutoCollapse > 0.0 && self.expandedActivity != DPActivityFlashlight) {
+            // 手电筒面板不自动收起：只要灯还亮着就保持伸长状态，轻点可收成小胶囊
             NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
             if ((now - self.expandTime) > self.prefAutoCollapse) {
                 self.expanded = NO;

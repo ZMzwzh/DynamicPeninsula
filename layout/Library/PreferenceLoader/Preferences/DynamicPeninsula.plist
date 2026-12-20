@@ -14,7 +14,7 @@
 				<key>label</key>
 				<string>平时外观（纯黑刘海）</string>
 				<key>footerText</key>
-				<string>默认「13 小刘海」：贴顶纯黑刘海（无摄像头/听筒装饰），可改宽刘海 / 悬浮胶囊 / 空闲隐藏。手势：轻点活动胶囊＝直接展开（展开后为满宽刘海抽屉，状态栏时间/信号/电量自动退场不遮挡）；轻点空闲刘海＝稍微变大弹一下；长按＝展开详情（空闲长按＝快速计时面板）；向上滑＝收起；从任一侧向内滑＝暂时隐藏（后台继续）；隐藏后从右向左滑＝恢复；有 2 个以上活动时向外滑＝分出侧边圆点（先右后左，最多 3 个活动），拖圆点回胶囊＝收回，轻点圆点＝展开该活动。录屏时轻点胶囊＝停止录制。设置约 3 秒内自动生效。</string>
+				<string>默认「13 小刘海」：贴顶纯黑刘海（无摄像头/听筒装饰），可改宽刘海 / 悬浮胶囊 / 空闲隐藏。可用下方「半岛长度」「半岛厚度」自由调整大小与长度。手势：轻点活动胶囊＝直接展开（展开后为满宽刘海抽屉，状态栏时间/信号/电量自动退场不遮挡）；轻点空闲刘海＝稍微弹一下；有活动时长按＝展开详情（空闲长按只轻微回弹，不再弹出计时面板）；向上滑＝收起；从任一侧向内滑＝暂时隐藏（后台继续）；隐藏后从右向左滑＝恢复；有 2 个以上活动时向外滑＝分出侧边圆点（先右后左，最多 3 个活动），拖圆点回胶囊＝收回，轻点圆点＝展开该活动。录屏时轻点胶囊＝停止录制。设置约 3 秒内自动生效。</string>
 			</dict>
 			<dict>
 				<key>cell</key>
@@ -58,17 +58,33 @@
 				<key>cell</key>
 				<string>PSSliderCell</string>
 				<key>label</key>
-				<string>悬浮胶囊宽度（胶囊样式）</string>
+				<string>半岛长度（宽度，pt）</string>
 				<key>key</key>
-				<string>compactWidth</string>
+				<string>islandLength</string>
 				<key>defaults</key>
 				<string>com.qwenwork.dynamicpeninsula</string>
 				<key>default</key>
-				<real>126</real>
+				<real>162</real>
 				<key>min</key>
-				<real>104</real>
+				<real>120</real>
 				<key>max</key>
-				<real>170</real>
+				<real>320</real>
+			</dict>
+			<dict>
+				<key>cell</key>
+				<string>PSSliderCell</string>
+				<key>label</key>
+				<string>半岛厚度（高度，pt）</string>
+				<key>key</key>
+				<string>islandHeight</string>
+				<key>defaults</key>
+				<string>com.qwenwork.dynamicpeninsula</string>
+				<key>default</key>
+				<real>32</real>
+				<key>min</key>
+				<real>24</real>
+				<key>max</key>
+				<real>48</real>
 			</dict>
 			<dict>
 				<key>cell</key>
@@ -93,7 +109,7 @@
 				<key>label</key>
 				<string>上岛内容</string>
 				<key>footerText</key>
-				<string>音乐：读取系统正在播放，暂停时也保留歌曲胶囊；展开可上一首/暂停/下一首并显示歌词（网易云公开接口获取，离线或失败时显示“正在播放”）。从播放软件上滑退到桌面时灵动半岛弹入并展示封面与单色系渐变律动。通知：微信/短信等。通话：CallKit。电量：充电/低电量。计时：系统时钟计时器 + 快速计时。录屏：真正的系统录屏开始时上岛 3-2-1 倒计时，轻点胶囊停止录制。手电筒：打开时自动展开，左右/上下拖动调亮度。静音拨片：不展开，胶囊略变大，左铃铛右状态，同时震动并隐藏系统静音图标。锁屏小锁在刘海左侧，解锁开锁动画约 2 秒。音量键：替换为 iOS 16 风格竖向音量条（左侧悬浮，弹簧动画）。横屏自动居中。</string>
+				<string>音乐：读取系统正在播放，暂停时也保留歌曲胶囊；展开可上一首/暂停/下一首并显示歌词（网易云公开接口获取，离线或失败时显示“正在播放”）。从播放软件上滑退到桌面时灵动半岛弹入并展示封面与单色系渐变律动。通知：微信/短信等。通话：CallKit。电量：充电/低电量。计时：系统时钟计时器。录屏：真正的系统录屏开始时上岛 3-2-1 倒计时，轻点胶囊停止录制。手电筒：打开时半岛向下伸长成亮度面板（每 0.3 秒轮询 + AVCaptureDevice 无级调光），在面板上左右/上下拖动即可调亮度，关闭自动收回。静音拨片：不展开，胶囊略变大，左铃铛右状态，同时震动并隐藏系统静音图标。锁屏小锁在刘海左侧（完整显示），解锁开锁动画约 2 秒。音量键：替换为 iOS 16 风格竖向音量条（左侧悬浮，弹簧动画）。横屏自动居中。</string>
 			</dict>
 			<dict>
 				<key>cell</key>
@@ -181,7 +197,7 @@
 				<key>cell</key>
 				<string>PSSwitchCell</string>
 				<key>label</key>
-				<string>Siri 跑马灯边缘光效</string>
+				<string>Siri 跑马灯边缘光效（流动光团 + 旋转亮边）</string>
 				<key>key</key>
 				<string>siri</string>
 				<key>defaults</key>

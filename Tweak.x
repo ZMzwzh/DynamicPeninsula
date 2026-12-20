@@ -70,16 +70,9 @@ static BOOL dpProcessStateIsForeground(id state) {
 }
 %end
 
-// 手电筒：接管系统手电筒开关/亮度变化（锁屏按钮与控制中心都走这里）
+// 手电筒：iOS 12 的 SBUIFlashlightController 实际方法为 _turnPowerOn / _turnPowerOff / setLevel:
+// （状态检测另有每 0.3 秒轮询 + AVCaptureDevice 兜底，不依赖 hook 是否命中）
 %hook SBUIFlashlightController
-- (void)turnFlashlightOn {
-    %orig;
-    [[DIIsland shared] handleTorchPowerChanged:YES];
-}
-- (void)turnFlashlightOff {
-    %orig;
-    [[DIIsland shared] handleTorchPowerChanged:NO];
-}
 - (void)_turnPowerOn {
     %orig;
     [[DIIsland shared] handleTorchPowerChanged:YES];
